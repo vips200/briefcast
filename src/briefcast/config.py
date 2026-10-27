@@ -18,8 +18,9 @@ class Settings(BaseSettings):
     gemini_api_key: str = ""
 
     # Model names live in config so we can swap them without touching code.
-    script_model: str = "gemini-2.5-flash"
-    tts_model: str = "gemini-2.5-flash-preview-tts"
+    # Current stable models per https://ai.google.dev/gemini-api/docs/models (Oct 2026).
+    script_model: str = "gemini-3.8-flash"
+    tts_model: str = "gemini-3.8-flash-tts"
 
     # Where generated mp3s go, and where the SQLite database file lives.
     output_dir: Path = Path("output")

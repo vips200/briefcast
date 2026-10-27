@@ -1,0 +1,35 @@
+Heat pumps in cold climates: what a field study found
+
+A two-year field study monitored 40 air-source heat pumps installed in homes in
+Minnesota, Vermont, and Maine. The researchers measured electricity use and heat
+output every 15 minutes. Across the study, the average seasonal coefficient of
+performance (COP) was 2.6, meaning the heat pumps delivered about 2.6 units of
+heat for every unit of electricity they used.
+
+Performance dropped as temperatures fell. Above 30°F the average COP was 3.4.
+Between 0°F and 30°F it averaged 2.3. Below 0°F it fell to 1.5, and 9 of the 40
+homes switched to backup electric resistance heat on the coldest nights.
+
+Homeowners' bills varied widely. Homes that previously heated with propane or
+fuel oil saved between 20% and 45% on annual heating costs. Homes that previously
+used natural gas saw costs range from 10% lower to 15% higher, depending on local
+electricity prices. The study's authors noted that poor installation, mainly
+undersized units and leaky ductwork, explained most of the worst-performing homes.
+
+---
+
+Opinion: Stop treating heat pumps as a cold-weather gamble
+
+Critics still say heat pumps "don't work in the cold." That claim is out of date.
+Modern cold-climate models are rated to keep producing heat down to -13°F, and
+manufacturers now publish performance data at 5°F so buyers can compare.
+
+The real risk isn't the technology, it's the installer. Many contractors size
+heat pumps the way they sized furnaces, using rules of thumb instead of a proper
+load calculation. States that require a load calculation before paying rebates
+have seen fewer complaints. If you're getting a heat pump, ask for the Manual J
+calculation in writing.
+
+Upfront cost remains the biggest barrier. A whole-home cold-climate system often
+costs $12,000 to $20,000 installed before incentives, though federal and state
+rebates can cut that substantially for many households.
