@@ -12,14 +12,12 @@ source_index is 1-based ("Source 1" is sources[0]) because that's how the
 sources are labelled in the prompt, and how the hosts say them out loud.
 """
 
-import sys
-import time
 from typing import Literal
 
-from google import genai
 from pydantic import BaseModel, Field
 
 from briefcast.config import settings
+from briefcast.gemini import REQUEST_TIMEOUT, get_client, with_retries
 
 # Average speaking pace for conversational audio. Used to size the script.
 WORDS_PER_MINUTE = 150
@@ -93,32 +91,6 @@ def _build_prompt(sources: list[str], minutes: int, focus: str | None) -> str:
     return "\n\n".join(parts)
 
 
-# --- Retries -----------------------------------------------------------------
-
-# HTTP codes that usually mean "busy, try again soon": rate limited (429) or
-# server overloaded (500/503). Anything else (bad key, bad request) fails fast.
-RETRYABLE_STATUS = {429, 500, 503}
-
-# Long scripts can take a minute or two to generate, so be generous.
-REQUEST_TIMEOUT = 300
-
-
-def _with_retries(call, attempts: int = 4):
-    """Run call(), retrying with exponential backoff (2s, 4s, 8s) on busy errors."""
-    for attempt in range(attempts):
-        try:
-            return call()
-        except Exception as e:
-            # The SDK's error classes aren't all public, so we check the
-            # status code attribute instead of the exception type.
-            status = getattr(e, "status_code", None)
-            if status not in RETRYABLE_STATUS or attempt == attempts - 1:
-                raise
-            wait = 2 ** (attempt + 1)
-            print(f"Gemini busy (HTTP {status}), retrying in {wait}s...", file=sys.stderr)
-            time.sleep(wait)
-
-
 # --- Main function -----------------------------------------------------------
 
 
@@ -135,11 +107,9 @@ def write_script(
         raise ValueError("Need at least one non-empty source.")
     if minutes < 1:
         raise ValueError("minutes must be at least 1.")
-    if not settings.gemini_api_key:
-        raise RuntimeError("GEMINI_API_KEY is not set. Add it to your .env file.")
 
-    client = genai.Client(api_key=settings.gemini_api_key)
-    interaction = _with_retries(
+    client = get_client()
+    interaction = with_retries(
         lambda: client.interactions.create(
             model=settings.script_model,
             system_instruction=SYSTEM_INSTRUCTION,
@@ -150,7 +120,6 @@ def write_script(
                 "mime_type": "application/json",
                 "schema": Script.model_json_schema(),
             },
-            # Seconds. Without this a stuck request can hang forever.
             timeout=REQUEST_TIMEOUT,
         )
     )

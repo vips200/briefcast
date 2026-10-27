@@ -23,6 +23,16 @@ class Settings(BaseSettings):
     # 2026-10-27 (requests hung), so we default to 3.6 until it settles down.
     script_model: str = "gemini-3.6-flash"
     tts_model: str = "gemini-3.8-flash-tts"
+    # Used automatically if tts_model is overloaded (busy errors or timeouts).
+    # Set it to the same value as tts_model to turn fallback off.
+    tts_fallback_model: str = "gemini-3.8-flash-lite-tts"
+
+    # Prebuilt Gemini voices for each host. Full list:
+    # https://ai.google.dev/gemini-api/docs/speech-generation#voices
+    # Puck ("Upbeat") suits curious, energetic Host A; Kore ("Firm") suits
+    # skeptical Host B, and the two sound clearly different.
+    host_a_voice: str = "Puck"
+    host_b_voice: str = "Kore"
 
     # Where generated mp3s go, and where the SQLite database file lives.
     output_dir: Path = Path("output")
