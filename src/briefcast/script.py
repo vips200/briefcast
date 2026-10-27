@@ -1,5 +1,8 @@
 """Stage 1: turn source texts into a two-host podcast script with Gemini.
 
+Modes: "two_host" (a general briefing) and "agent_recap" (explains an AI
+agent's run log: what it did, what worked, what failed, what needs a human).
+
 The main entry point is write_script(). It returns a plain dict like:
 
     {
@@ -17,7 +20,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from briefcast.config import settings
-from briefcast.gemini import REQUEST_TIMEOUT, get_client, with_retries
+from briefcast.gemini import REQUEST_TIMEOUT, get_client, with_fallback
 
 # Average speaking pace for conversational audio. Used to size the script.
 WORDS_PER_MINUTE = 150
@@ -47,7 +50,10 @@ class Script(BaseModel):
 
 # --- Prompt ------------------------------------------------------------------
 
-SYSTEM_INSTRUCTION = """\
+# The system instruction is built from a part that depends on the mode (who
+# the hosts are and what the episode is about) plus rules shared by all modes.
+
+TWO_HOST_INTRO = """\
 You write scripts for a short two-host audio briefing.
 
 The hosts:
@@ -55,7 +61,39 @@ The hosts:
   reaches for analogies, and gets excited about implications.
 - Host B: dry, skeptical, detail-oriented. Checks claims, points out caveats and
   what the sources don't say, and isn't afraid to disagree.
+"""
 
+AGENT_RECAP_INTRO = """\
+You write scripts for a short two-host audio recap of an AI agent's work
+session. The sources are the agent's run log (and possibly related notes).
+The listener is the person who asked the agent to do the work. They haven't
+read the log and want to know, quickly, how it went.
+
+The hosts:
+- Host A: the guide. Walks through what the agent set out to do and what it
+  did, in order, in plain language.
+- Host B: the reviewer. Skeptical and practical. Asks "did that actually
+  work?", flags risks, and keeps track of what still needs a human.
+
+Cover, in roughly this order:
+1. The goal: what the agent was asked to do.
+2. What it did, step by step, at a high level.
+3. What worked, with evidence from the log (tests passing, files created).
+4. What failed or was skipped, and why, if the log says.
+5. What needs the listener's attention: decisions, approvals, credentials,
+   risky changes, anything left unfinished. End on this, and make it clear
+   enough that someone could act on it after one listen.
+
+Translate, don't recite:
+- Never read code, shell commands, stack traces, file paths, hashes, or raw
+  error messages out loud. Describe them in plain words instead, e.g.
+  "a test for the login page failed because the database wasn't running"
+  rather than reading the traceback.
+- Short, sayable names are fine ("the config file", "the payments test").
+- Round numbers sensibly ("about two minutes", "twelve of fourteen tests").
+"""
+
+SHARED_RULES = """\
 Make it a real conversation, not two people agreeing:
 - The hosts sometimes disagree, push back, or interrupt each other. Show an
   interruption by ending a turn mid-thought with "--" and having the other host
@@ -74,6 +112,12 @@ Accuracy rules (most important):
 Write for the ear: plain spoken language, no markdown, no bullet points,
 no stage directions, no sound effects.
 """
+
+SYSTEM_INSTRUCTIONS = {
+    "two_host": TWO_HOST_INTRO + "\n" + SHARED_RULES,
+    "agent_recap": AGENT_RECAP_INTRO + "\n" + SHARED_RULES,
+}
+MODES = list(SYSTEM_INSTRUCTIONS)
 
 
 def _build_prompt(sources: list[str], minutes: int, focus: str | None) -> str:
@@ -100,19 +144,23 @@ def write_script(
     mode: str = "two_host",
     focus: str | None = None,
 ) -> dict:
-    """Ask Gemini for a two-host script based only on `sources`."""
-    if mode != "two_host":
-        raise ValueError(f"Unsupported mode {mode!r}; only 'two_host' exists so far.")
+    """Ask Gemini for a two-host script based only on `sources`.
+
+    mode is "two_host" or "agent_recap" (see SYSTEM_INSTRUCTIONS).
+    """
+    if mode not in SYSTEM_INSTRUCTIONS:
+        raise ValueError(f"Unknown mode {mode!r}; choose one of {', '.join(MODES)}.")
     if not sources or not any(s.strip() for s in sources):
         raise ValueError("Need at least one non-empty source.")
     if minutes < 1:
         raise ValueError("minutes must be at least 1.")
 
     client = get_client()
-    interaction = with_retries(
-        lambda: client.interactions.create(
-            model=settings.script_model,
-            system_instruction=SYSTEM_INSTRUCTION,
+    interaction = with_fallback(
+        [settings.script_model, settings.script_fallback_model],
+        lambda model: client.interactions.create(
+            model=model,
+            system_instruction=SYSTEM_INSTRUCTIONS[mode],
             input=_build_prompt(sources, minutes, focus),
             # Structured output: Gemini must reply with JSON matching our schema.
             response_format={
@@ -121,7 +169,7 @@ def write_script(
                 "schema": Script.model_json_schema(),
             },
             timeout=REQUEST_TIMEOUT,
-        )
+        ),
     )
 
     # Validate the reply against our models. This raises a clear error if

@@ -1,34 +1,31 @@
 """Command-line interface: `uv run briefcast <command>`.
 
 Commands:
-    serve                    start the API dev server
-    script FILE [--minutes]  write a script from a text file and print it
-    audio FILE [--minutes]   write a script, then render it to an mp3 in output/
+    serve                        start the API dev server
+    script INPUT... [options]    write a script and print it
+    audio INPUT... [options]     write a script, then render it to an mp3 in output/
+
+Each INPUT can be a file (.txt, .md, .json, .log), a URL, or plain text in
+quotes. Mix as many as you like.
 
 We use argparse (built into Python) to avoid adding a CLI dependency.
 """
 
 import argparse
 import json
+import re
 import sys
+import time
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import urlparse
 
-# A line containing only this separates multiple sources inside one input file.
-SOURCE_SEPARATOR = "---"
+import httpx
 
-
-def split_sources(text: str) -> list[str]:
-    """Split file contents into sources on lines that are exactly '---'."""
-    sources, current = [], []
-    for line in text.splitlines():
-        if line.strip() == SOURCE_SEPARATOR:
-            sources.append("\n".join(current))
-            current = []
-        else:
-            current.append(line)
-    sources.append("\n".join(current))
-    return [s.strip() for s in sources if s.strip()]
+from briefcast.config import settings
+from briefcast.gemini import TimeLimitExceeded, run_with_time_limit
+from briefcast.script import MODES, write_script
+from briefcast.sources import is_file, is_url, load_sources
 
 
 def print_script(script: dict) -> None:
@@ -42,18 +39,55 @@ def print_script(script: dict) -> None:
         print(f"  [Source {c['source_index']}] {c['claim']}")
 
 
-def read_sources(file: str) -> list[str]:
-    path = Path(file)
-    if not path.is_file():
-        sys.exit(f"File not found: {path}")
-    return split_sources(path.read_text(encoding="utf-8"))
+def progress(message: str, started: float) -> None:
+    """Print a progress line with seconds since the run started (to stderr)."""
+    print(f"[{time.monotonic() - started:5.0f}s] {message}", file=sys.stderr, flush=True)
+
+
+def run_limited(fn, args: argparse.Namespace) -> None:
+    """Run a command under the overall time limit, so a run can never hang."""
+    limit = settings.run_time_limit_seconds
+    try:
+        run_with_time_limit(limit, fn, args, time.monotonic())
+    except TimeLimitExceeded as e:
+        sys.exit(f"Error: {e} The last progress line shows which step was stuck.")
+
+
+def load_or_exit(inputs: list[str]) -> list[str]:
+    """Load sources, turning common problems into a short message instead of a traceback."""
+    try:
+        sources = load_sources(inputs)
+    except (FileNotFoundError, ValueError, httpx.HTTPError) as e:
+        sys.exit(f"Error loading sources: {e}")
+    return sources
+
+
+def output_stem(first_input: str) -> str:
+    """Pick a readable file name from the first input, plus a timestamp.
+
+    The timestamp means runs never overwrite each other.
+    """
+    if is_url(first_input):
+        name = urlparse(first_input).netloc
+    elif is_file(first_input):
+        name = Path(first_input).stem
+    else:
+        name = "text"
+    # Keep only characters that are safe in file names everywhere.
+    name = re.sub(r"[^A-Za-z0-9_-]+", "-", name).strip("-") or "briefing"
+    return f"{name}-{datetime.now():%Y%m%d-%H%M%S}"
 
 
 def cmd_script(args: argparse.Namespace) -> None:
-    # Imported here so `briefcast serve` doesn't need to load the Gemini SDK.
-    from briefcast.script import write_script
+    run_limited(_script, args)
 
-    script = write_script(read_sources(args.file), minutes=args.minutes, focus=args.focus)
+
+def _script(args: argparse.Namespace, started: float) -> None:
+    progress("Loading sources...", started)
+    sources = load_or_exit(args.inputs)
+    progress(f"Loaded {len(sources)} source(s). Writing script ({args.mode})...", started)
+    script = write_script(sources, minutes=args.minutes, mode=args.mode, focus=args.focus)
+    progress("Script done.", started)
     if args.json:
         print(json.dumps(script, indent=2, ensure_ascii=False))
     else:
@@ -61,25 +95,28 @@ def cmd_script(args: argparse.Namespace) -> None:
 
 
 def cmd_audio(args: argparse.Namespace) -> None:
+    run_limited(_audio, args)
+
+
+def _audio(args: argparse.Namespace, started: float) -> None:
+    # Imported here so `script` works even if audio-only setup (ffmpeg) is missing.
     from briefcast.audio import render_audio
-    from briefcast.config import settings
-    from briefcast.script import write_script
 
-    sources = read_sources(args.file)
-    print("Writing script...", file=sys.stderr)
-    script = write_script(sources, minutes=args.minutes, focus=args.focus)
+    progress("Loading sources...", started)
+    sources = load_or_exit(args.inputs)
+    progress(f"Loaded {len(sources)} source(s). Writing script ({args.mode})...", started)
+    script = write_script(sources, minutes=args.minutes, mode=args.mode, focus=args.focus)
 
-    # Name outputs after the input file plus a timestamp, so runs never overwrite.
-    stem = f"{Path(args.file).stem}-{datetime.now():%Y%m%d-%H%M%S}"
-    mp3_path = settings.output_dir / f"{stem}.mp3"
+    mp3_path = settings.output_dir / f"{output_stem(args.inputs[0])}.mp3"
 
     # Save the script (with citations) next to the mp3 so you can check sources.
     settings.output_dir.mkdir(parents=True, exist_ok=True)
     json_path = mp3_path.with_suffix(".json")
     json_path.write_text(json.dumps(script, indent=2, ensure_ascii=False), encoding="utf-8")
 
-    print(f"Rendering audio for {len(script['turns'])} turns...", file=sys.stderr)
+    progress(f"Script done. Rendering audio for {len(script['turns'])} turns...", started)
     result = render_audio(script, str(mp3_path))
+    progress("Audio done.", started)
     minutes, seconds = divmod(round(result["duration_seconds"]), 60)
     print(f"Title:    {script['title']}")
     print(f"Audio:    {result['path']}")
@@ -93,6 +130,20 @@ def cmd_serve(args: argparse.Namespace) -> None:
     uvicorn.run("briefcast.main:app", reload=True)
 
 
+def add_briefing_options(parser: argparse.ArgumentParser) -> None:
+    """Options shared by `script` and `audio`."""
+    parser.add_argument(
+        "inputs",
+        nargs="+",  # one or more
+        metavar="INPUT",
+        help="file (.txt .md .json .log), URL, or quoted text; in .txt/.md files, "
+        "a line with only '---' separates sources",
+    )
+    parser.add_argument("--minutes", type=int, default=5, help="target length (default 5)")
+    parser.add_argument("--mode", choices=MODES, default="two_host", help="default two_host")
+    parser.add_argument("--focus", help="optional angle to emphasise")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(prog="briefcast")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -100,19 +151,13 @@ def main() -> None:
     p_serve = sub.add_parser("serve", help="start the API dev server")
     p_serve.set_defaults(func=cmd_serve)
 
-    p_script = sub.add_parser("script", help="write a two-host script from a text file")
-    p_script.add_argument(
-        "file", help=f"text file; separate multiple sources with a '{SOURCE_SEPARATOR}' line"
-    )
-    p_script.add_argument("--minutes", type=int, default=5, help="target length (default 5)")
-    p_script.add_argument("--focus", help="optional angle to emphasise")
+    p_script = sub.add_parser("script", help="write a two-host script and print it")
+    add_briefing_options(p_script)
     p_script.add_argument("--json", action="store_true", help="print raw JSON instead")
     p_script.set_defaults(func=cmd_script)
 
     p_audio = sub.add_parser("audio", help="write a script and render it to an mp3")
-    p_audio.add_argument("file", help="text file, same format as for `script`")
-    p_audio.add_argument("--minutes", type=int, default=5, help="target length (default 5)")
-    p_audio.add_argument("--focus", help="optional angle to emphasise")
+    add_briefing_options(p_audio)
     p_audio.set_defaults(func=cmd_audio)
 
     args = parser.parse_args()

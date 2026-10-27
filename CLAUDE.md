@@ -3,13 +3,14 @@
 An API that turns text, URLs, or agent logs into a short two-host podcast-style
 audio briefing (mp3) that cites its sources.
 
-**Status:** Stages 1–2 done: script writing (`script.py`) and audio (`audio.py`),
-both CLI only. The API has only `GET /health` so far. Not built yet: URL/log
-ingest, SQLite storage, API endpoints.
+**Status:** Stages 1–3 done: script writing (`script.py`), audio (`audio.py`),
+and input loading from text/files/URLs plus an agent-log recap mode
+(`sources.py`). All CLI only. The API has only `GET /health` so far. Not built
+yet: SQLite storage, API endpoints.
 
 ## How it will work (planned pipeline)
 
-1. **Ingest**: accept raw text, a URL (fetched and reduced to readable text), or agent logs.
+1. **Ingest** ✅: accept raw text, files, URLs (fetched and reduced to readable text), or agent logs.
 2. **Script** ✅: Gemini writes a short two-host dialogue, with each claim tied to a source.
 3. **Audio** ✅: Gemini multi-speaker TTS voices both hosts (chunked if the script is long).
 4. **Cleanup** ✅: ffmpeg trims silence, normalizes loudness and encodes the result to mp3.
@@ -17,9 +18,10 @@ ingest, SQLite storage, API endpoints.
 
 ## Gemini models and API
 
-- Text: `gemini-3.6-flash` (default for now, see below).
+- Text: `gemini-3.6-flash` (default for now, see below), falling back
+  automatically to `gemini-3.5-flash-lite`.
 - TTS: `gemini-3.8-flash-tts`, falling back automatically to
-  `gemini-3.8-flash-lite-tts` if it's overloaded. Multi-speaker, up to 2 prebuilt
+  `gemini-3.8-flash-lite-tts`. Multi-speaker, up to 2 prebuilt
   voices per request, returns 24 kHz mono 16-bit WAV (base64 in
   `interaction.output_audio.data`).
 - Defaults live in `config.py` and can be overridden in `.env`. Checked against
@@ -28,10 +30,35 @@ ingest, SQLite storage, API endpoints.
   now show), not `generate_content`. Structured JSON output goes through
   `response_format={"type": "text", "mime_type": "application/json", "schema": ...}`,
   and the reply text is in `interaction.output_text`.
-- `gemini.py` holds the shared call helpers. `with_retries` retries 429/500/503
-  with backoff (2s, 4s, 8s), and each request has a 300s timeout.
-  `with_fallback(models, call)` moves to the next model when one is overloaded
-  (still busy after retries, or timed out). TTS uses it; scripts don't yet.
+- **Free-tier quotas are small**: about 20 requests per day per model (e.g.
+  `gemini-3.6-flash`). Each `briefcast audio` run uses 1 script request plus
+  1 TTS request per chunk. When a quota runs out, Google answers 429 with a
+  `retry-after` of hours.
+
+## Retries, timeouts, and the time limit (`gemini.py`)
+
+Every Gemini call goes through these helpers. **Don't call the SDK without them.**
+
+- `get_client()` switches off the SDK's own hidden retries for error responses
+  (`HttpRetryOptions(attempts=1, http_status_codes=[599])`). Without this, the SDK
+  obeys `retry-after` with no upper limit. On 2026-10-27 it slept 8.5 hours inside
+  one call after the daily quota ran out, so a run hung for over an hour.
+  `attempts=1` is the SDK's minimum (0 is bumped to 1); it still retries a
+  dropped connection once.
+- `with_retries` retries 429/500/503 with backoff (2s, 4s, 8s), or Google's
+  `retry-after` if longer, but only up to `MAX_RETRY_WAIT` (30s). A longer
+  `retry-after` raises `QuotaExceeded` immediately. Timeouts aren't retried.
+- `with_fallback(models, call)` moves to the next model when one is busy after
+  retries, timed out, or out of quota. Both script and TTS use it.
+- Each request has a 120s timeout (`REQUEST_TIMEOUT`).
+- `run_with_time_limit` caps a whole CLI run at `RUN_TIME_LIMIT_SECONDS` (300s).
+  It runs the work in a daemon thread and stops waiting at the deadline, which is
+  the only reliable way to escape a call stuck inside a library. A normal 3-minute
+  briefing takes about 45-90s.
+- The CLI prints progress with elapsed seconds to stderr, so you can see which
+  step is slow. Don't pipe runs through `tail` (it hides progress until the end).
+- **Never enable DEBUG logging for the SDK**: it logs full request headers,
+  including the API key.
 - `gemini-3.8-flash` is the docs-recommended text model and the planned upgrade,
   but on 2026-10-27 it was overloaded (even tiny requests timed out) while
   `gemini-3.6-flash` answered in seconds. So 3.6 is the default. To try 3.8, set
@@ -52,7 +79,31 @@ ingest, SQLite storage, API endpoints.
 - Host A is curious and energetic; Host B is skeptical and detail-oriented. They
   disagree and interrupt each other (an interrupted turn ends with `--`).
 - Target length is 150 spoken words per minute.
-- Only `mode="two_host"` exists so far.
+- Modes (`script.MODES`): `two_host` (general briefing) and `agent_recap`.
+  Each mode has its own intro (who the hosts are, what to cover), and both
+  share `SHARED_RULES` (conversation style, accuracy, citations, write for the ear).
+- `agent_recap` treats sources as an AI agent's run log. Host A walks through
+  what the agent did and Host B is the skeptical reviewer. The episode covers the
+  goal, the steps, what worked, what failed, and ends on what needs a human's
+  attention. Code, commands, stack traces and paths are paraphrased, never read out.
+
+## Sources (Stage 3)
+
+`load_sources(inputs)` turns a mix of inputs into a list of source strings:
+
+- **URL** (`http://` or `https://`): fetched with httpx (20s timeout, browser
+  User-Agent, follows redirects). For HTML, trafilatura extracts the main text and
+  drops nav/ads/footers/comments. Plain-text and JSON responses are used as-is.
+  Each source starts with a `Web page: <title> (<url>)` line so hosts can name it.
+- **File**: `.txt`, `.md`, `.json`, `.log`. `.txt`/`.md` can hold several
+  sources split by a line containing only `---`; `.log` and `.json` never split
+  (JSON gets re-indented).
+- **Anything else** is plain text. A single word ending in an extension that
+  isn't an existing file (e.g. `notes_typo.txt`) is an error, not text.
+- Each source is capped at 40,000 characters (`MAX_CHARS_PER_SOURCE`, ~10k
+  tokens). Longer ones keep the first quarter and last three quarters, since
+  logs end with the result.
+- Tests fake HTTP by replacing `sources._http_get`.
 
 ## Audio (Stage 2)
 
@@ -80,7 +131,9 @@ ingest, SQLite storage, API endpoints.
 - **ffmpeg** (system binary, not a Python package) for audio cleanup
 - **SQLite** (Python's built-in `sqlite3`) for storage
 - **pydantic-settings** for typed config from `.env`
-- Dev: **pytest** for tests, **ruff** for lint/format, **httpx** (needed by FastAPI's TestClient)
+- **httpx** for fetching URLs (also used by FastAPI's TestClient), **trafilatura**
+  for extracting readable text from web pages
+- Dev: **pytest** for tests, **ruff** for lint/format
 
 ## Folder layout
 
@@ -98,9 +151,11 @@ briefcast/
 │   ├── gemini.py        # shared Gemini client, retries, timeout, model fallback
 │   ├── main.py          # FastAPI app
 │   ├── script.py        # Stage 1: sources -> two-host script via Gemini
-│   └── audio.py         # Stage 2: script -> mp3 via Gemini TTS + ffmpeg
+│   ├── audio.py         # Stage 2: script -> mp3 via Gemini TTS + ffmpeg
+│   └── sources.py       # Stage 3: text / files / URLs -> source texts
 ├── samples/             # example inputs for trying things out
-│   └── heat_pumps.txt
+│   ├── heat_pumps.txt   # two articles, split by ---
+│   └── agent_run.log    # a coding agent's run log, for --mode agent_recap
 ├── tests/               # offline tests (they never call Gemini)
 ├── output/              # generated mp3s + script JSON (gitignored, created at runtime)
 └── data/                # SQLite database file (gitignored, created at runtime)
@@ -124,6 +179,8 @@ uv run briefcast serve                                # dev server at http://127
 uv run briefcast script samples/heat_pumps.txt --minutes 3   # print a script
 uv run briefcast script FILE --focus "costs" --json  # optional angle, raw JSON output
 uv run briefcast audio samples/heat_pumps.txt --minutes 3    # script + mp3 into output/
+uv run briefcast audio https://example.com/a notes.md "some text" --minutes 3  # mix inputs
+uv run briefcast audio samples/agent_run.log --mode agent_recap --minutes 3
 uv run pytest            # run tests
 uv run ruff check .      # lint
 uv run ruff format .     # auto-format
@@ -131,8 +188,9 @@ uv run ruff format .     # auto-format
 
 Interactive API docs (generated by FastAPI) are at http://127.0.0.1:8000/docs.
 
-Input files for `script` and `audio` can hold several sources: separate them with a line
-containing only `---`.
+`script` and `audio` take one or more inputs (files, URLs, or quoted text) and
+`--mode two_host|agent_recap`. Output files are named after the first input
+(a URL uses its domain).
 
 ## Conventions
 
@@ -145,4 +203,5 @@ containing only `---`.
 - Secrets live only in `.env`, which is gitignored. Never print or log the API key.
 - Tests must not call Gemini. Test prompt building and validation offline, and
   fake `audio.synthesize_chunk` with generated WAVs. Tests may run local ffmpeg.
+- Tests must not hit the network: fake `sources._http_get`.
 - Keep this file updated when the stack, layout, or run commands change.

@@ -1,18 +1,35 @@
 """Offline tests for the script stage. These never call Gemini."""
 
+import json
+from types import SimpleNamespace
+
 import pytest
 
-from briefcast.cli import split_sources
-from briefcast.script import _build_prompt, write_script
+from briefcast import script
+from briefcast.script import SYSTEM_INSTRUCTIONS, _build_prompt, write_script
+
+FAKE_REPLY = {
+    "title": "Test",
+    "turns": [{"speaker": "Host A", "text": "Hi."}, {"speaker": "Host B", "text": "Hey."}],
+    "citations": [
+        {"claim": "real", "source_index": 1},
+        {"claim": "points at a source that doesn't exist", "source_index": 7},
+    ],
+}
 
 
-def test_split_sources_on_separator_lines():
-    text = "first source\n---\nsecond source\n  ---  \nthird"
-    assert split_sources(text) == ["first source", "second source", "third"]
+@pytest.fixture
+def fake_gemini(monkeypatch):
+    """Replace the Gemini client with a fake that records the request."""
+    calls = []
 
+    def create(**kwargs):
+        calls.append(kwargs)
+        return SimpleNamespace(output_text=json.dumps(FAKE_REPLY))
 
-def test_split_sources_ignores_empty_chunks():
-    assert split_sources("---\nonly one\n---\n") == ["only one"]
+    fake_client = SimpleNamespace(interactions=SimpleNamespace(create=create))
+    monkeypatch.setattr(script, "get_client", lambda: fake_client)
+    return calls
 
 
 def test_prompt_labels_sources_from_one():
@@ -21,6 +38,25 @@ def test_prompt_labels_sources_from_one():
     assert "=== Source 2 ===\nbeta" in prompt
     assert "450 spoken words" in prompt
     assert "costs" in prompt
+
+
+def test_agent_recap_prompt_covers_what_the_listener_needs():
+    instruction = SYSTEM_INSTRUCTIONS["agent_recap"]
+    for phrase in ["what worked", "failed", "needs the listener's attention", "stack traces"]:
+        assert phrase in instruction.lower() or phrase in instruction
+    # The shared accuracy rules apply to every mode.
+    assert "Use ONLY facts found in the provided sources" in instruction
+
+
+@pytest.mark.parametrize("mode", ["two_host", "agent_recap"])
+def test_mode_picks_its_system_instruction(fake_gemini, mode):
+    write_script(["a log"], minutes=1, mode=mode)
+    assert fake_gemini[0]["system_instruction"] == SYSTEM_INSTRUCTIONS[mode]
+
+
+def test_drops_citations_to_missing_sources(fake_gemini):
+    result = write_script(["only one source"], minutes=1)
+    assert [c["claim"] for c in result["citations"]] == ["real"]
 
 
 def test_rejects_unknown_mode():

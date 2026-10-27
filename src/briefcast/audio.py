@@ -13,7 +13,9 @@ import io
 import json
 import shutil
 import subprocess
+import sys
 import tempfile
+import time
 import wave
 from pathlib import Path
 
@@ -89,12 +91,8 @@ def synthesize_chunk(turns: list[dict]) -> bytes:
     """Send one chunk of turns to Gemini TTS and return WAV bytes."""
     client = get_client()
     request = build_tts_request(turns)
-    models = [settings.tts_model, settings.tts_fallback_model]
-    # dict.fromkeys drops a duplicate if both settings name the same model.
-    models = list(dict.fromkeys(models))
-
     interaction = with_fallback(
-        models,
+        [settings.tts_model, settings.tts_fallback_model],
         lambda model: client.interactions.create(
             model=model,
             response_format={"type": "audio"},
@@ -175,7 +173,17 @@ def render_audio(script: dict, out_path: str) -> dict:
     mp3_path.parent.mkdir(parents=True, exist_ok=True)
 
     chunks = chunk_turns(turns, MAX_WORDS_PER_CHUNK)
-    wav_chunks = [synthesize_chunk(chunk) for chunk in chunks]
+    wav_chunks = []
+    for i, chunk in enumerate(chunks, start=1):
+        # Progress goes to stderr so it shows up live but stays out of the results.
+        words = sum(len(t["text"].split()) for t in chunk)
+        print(f"  TTS chunk {i}/{len(chunks)} ({words} words)...", file=sys.stderr)
+        started = time.monotonic()
+        wav_chunks.append(synthesize_chunk(chunk))
+        print(
+            f"  TTS chunk {i}/{len(chunks)} done in {time.monotonic() - started:.0f}s",
+            file=sys.stderr,
+        )
 
     # The joined WAV is only an intermediate file, so it lives in a temporary
     # folder that's deleted automatically when we're done.

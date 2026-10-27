@@ -22,6 +22,9 @@ class Settings(BaseSettings):
     # gemini-3.8-flash is the recommended upgrade, but it was overloaded on
     # 2026-10-27 (requests hung), so we default to 3.6 until it settles down.
     script_model: str = "gemini-3.6-flash"
+    # Used automatically if script_model is overloaded or its daily quota is
+    # used up. Each model has its own free-tier quota.
+    script_fallback_model: str = "gemini-3.5-flash-lite"
     tts_model: str = "gemini-3.8-flash-tts"
     # Used automatically if tts_model is overloaded (busy errors or timeouts).
     # Set it to the same value as tts_model to turn fallback off.
@@ -33,6 +36,10 @@ class Settings(BaseSettings):
     # skeptical Host B, and the two sound clearly different.
     host_a_voice: str = "Puck"
     host_b_voice: str = "Kore"
+
+    # Hard cap on one whole run (load sources + script + audio), in seconds.
+    # A normal 3-minute briefing takes about 1.5 minutes end to end.
+    run_time_limit_seconds: int = 300
 
     # Where generated mp3s go, and where the SQLite database file lives.
     output_dir: Path = Path("output")
