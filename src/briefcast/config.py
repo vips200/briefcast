@@ -19,7 +19,9 @@ class Settings(BaseSettings):
 
     # Model names live in config so we can swap them without touching code.
     # Current stable models per https://ai.google.dev/gemini-api/docs/models (Oct 2026).
-    script_model: str = "gemini-3.8-flash"
+    # gemini-3.8-flash is the recommended upgrade, but it was overloaded on
+    # 2026-10-27 (requests hung), so we default to 3.6 until it settles down.
+    script_model: str = "gemini-3.6-flash"
     tts_model: str = "gemini-3.8-flash-tts"
 
     # Where generated mp3s go, and where the SQLite database file lives.

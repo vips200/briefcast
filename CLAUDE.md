@@ -16,7 +16,7 @@ audio briefing (mp3) that cites its sources.
 
 ## Gemini models and API
 
-- Text: `gemini-3.8-flash`. TTS: `gemini-3.8-flash-tts` (multi-speaker, up to 2
+- Text: `gemini-3.6-flash` (default for now, see below). TTS: `gemini-3.8-flash-tts` (multi-speaker, up to 2
   voices, returns 24 kHz mono 16-bit WAV). Defaults live in `config.py` and can be
   overridden in `.env`. Checked against https://ai.google.dev/gemini-api/docs/models
   in Oct 2026.
@@ -26,9 +26,10 @@ audio briefing (mp3) that cites its sources.
   and the reply text is in `interaction.output_text`.
 - Gemini sometimes returns 503 "high demand". `script._with_retries` retries
   429/500/503 with backoff, and each request has a 300s timeout.
-- On 2026-10-27, `gemini-3.8-flash` was overloaded (even tiny requests timed
-  out) while `gemini-3.6-flash` answered in seconds. If 3.8 hangs, run with
-  `SCRIPT_MODEL=gemini-3.6-flash` (or set it in `.env`).
+- `gemini-3.8-flash` is the docs-recommended text model and the planned upgrade,
+  but on 2026-10-27 it was overloaded (even tiny requests timed out) while
+  `gemini-3.6-flash` answered in seconds. So 3.6 is the default. To try 3.8, set
+  `SCRIPT_MODEL=gemini-3.8-flash` in `.env`.
 
 ## Script format (Stage 1)
 
