@@ -6,7 +6,8 @@ servers the same way.
 
 How long can one run take? Three layers keep it bounded:
 1. Each request has a REQUEST_TIMEOUT.
-2. Our own retries (with_retries) are short and few. The SDK's hidden retries
+2. Our own retries (with_retries) are short and few (busy errors, dropped
+   connections, and timeouts are retried; real errors aren't). The SDK's hidden retries
    are switched off for error responses (see get_client), and we never wait
    longer than MAX_RETRY_WAIT, whatever Google's "retry after" says.
 3. run_with_time_limit caps the whole run, as a backstop for anything we
@@ -17,6 +18,7 @@ import sys
 import threading
 import time
 
+import httpx
 from google import genai
 from google.genai import types
 
@@ -66,9 +68,26 @@ def _status(e: Exception) -> int | None:
     return getattr(e, "status_code", None)
 
 
-def _is_timeout(e: Exception) -> bool:
-    # Same reason: the SDK's timeout error class is private, but its name says it.
-    return "Timeout" in type(e).__name__
+def _is_dropped_connection(e: BaseException) -> bool:
+    """True for a timeout or a connection that broke before Gemini answered.
+
+    These are network hiccups, not mistakes in our request, so they're worth
+    retrying just like a busy server. Examples: the SDK's APIConnectionError
+    ("Server disconnected without sending a response") and APITimeoutError,
+    httpx's ConnectError/ReadError/RemoteProtocolError/timeouts, and Python's
+    own ConnectionResetError.
+    """
+    # The SDK sometimes wraps the underlying error, so check its causes too.
+    while e is not None:
+        if isinstance(e, httpx.TransportError | ConnectionError | TimeoutError):
+            return True
+        # Same reason as _status: the SDK's own classes are private, but their
+        # names say what they are.
+        name = type(e).__name__
+        if "Timeout" in name or "Connection" in name:
+            return True
+        e = e.__cause__
+    return False
 
 
 def _retry_after(e: Exception) -> float | None:
@@ -87,20 +106,22 @@ def _describe_wait(seconds: float) -> str:
 
 
 def with_retries(call, attempts: int = 4):
-    """Run call(), retrying with exponential backoff (2s, 4s, 8s) on busy errors.
+    """Run call(), retrying with exponential backoff (2s, 4s, 8s) on busy errors
+    and dropped connections (including timeouts).
 
     If Google says how long to wait, we wait that long instead, but only up to
     MAX_RETRY_WAIT. A longer wait raises QuotaExceeded straight away.
 
-    Timeouts are not retried here: if a request already waited REQUEST_TIMEOUT
-    seconds, waiting that long again rarely helps. with_fallback handles them.
+    Anything else (a bad request, a bad key) is raised at once: retrying
+    wouldn't fix it.
     """
     for attempt in range(attempts):
         try:
             return call()
         except Exception as e:
             status = _status(e)
-            if status not in RETRYABLE_STATUS:
+            dropped = status is None and _is_dropped_connection(e)
+            if status not in RETRYABLE_STATUS and not dropped:
                 raise
             retry_after = _retry_after(e)
             if retry_after is not None and retry_after > MAX_RETRY_WAIT:
@@ -111,15 +132,19 @@ def with_retries(call, attempts: int = 4):
             if attempt == attempts - 1:
                 raise
             wait = max(2 ** (attempt + 1), retry_after or 0)
-            print(f"Gemini busy (HTTP {status}), retrying in {wait:.0f}s...", file=sys.stderr)
+            reason = (
+                f"connection dropped ({type(e).__name__})" if dropped else f"busy (HTTP {status})"
+            )
+            print(f"Gemini {reason}, retrying in {wait:.0f}s...", file=sys.stderr)
             time.sleep(wait)
 
 
 def with_fallback(models: list[str], call):
     """Try call(model) for each model in order, moving on if one is unavailable.
 
-    "Unavailable" means it still failed with a busy error after retries, it
-    timed out, or its quota is used up (each model has its own quota). Other
+    "Unavailable" means it still failed with a busy error or a dropped
+    connection (or timeout) after retries, or its quota is used up (each model
+    has its own quota). Other
     errors (like a bad request) are raised straight away, since a different
     model wouldn't fix them.
     """
@@ -131,11 +156,18 @@ def with_fallback(models: list[str], call):
             return with_retries(lambda m=model: call(m))
         except Exception as e:
             unavailable = (
-                isinstance(e, QuotaExceeded) or _status(e) in RETRYABLE_STATUS or _is_timeout(e)
+                isinstance(e, QuotaExceeded)
+                or _status(e) in RETRYABLE_STATUS
+                or (_status(e) is None and _is_dropped_connection(e))
             )
             if not unavailable or i == len(models) - 1:
                 raise
-            reason = e if isinstance(e, QuotaExceeded) else "overloaded."
+            if isinstance(e, QuotaExceeded):
+                reason = e
+            elif _status(e) is None:
+                reason = f"connection kept dropping ({type(e).__name__})."
+            else:
+                reason = "overloaded."
             print(f"{model}: {reason} Falling back to {models[i + 1]}...", file=sys.stderr)
 
 

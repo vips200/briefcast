@@ -4,6 +4,7 @@ import threading
 import time
 from types import SimpleNamespace
 
+import httpx
 import pytest
 
 from briefcast import cli, gemini
@@ -21,7 +22,13 @@ class FakeAPIError(Exception):
 
 
 class FakeTimeoutError(Exception):
-    """Named like the SDK's timeout error, which is what gemini._is_timeout checks."""
+    """Named like the SDK's APITimeoutError, which gemini._is_dropped_connection checks."""
+
+
+class APIConnectionError(Exception):
+    """Named like the SDK's error for "Server disconnected without sending a response"."""
+
+    status_code = None  # like the SDK's: no HTTP status, since no response came back
 
 
 @pytest.fixture(autouse=True)
@@ -57,7 +64,7 @@ def test_does_not_retry_other_errors():
     assert len(attempts) == 1
 
 
-def test_falls_back_when_first_model_is_overloaded():
+def test_falls_back_when_first_model_keeps_timing_out(sleeps):
     tried = []
 
     def call(model):
@@ -67,7 +74,109 @@ def test_falls_back_when_first_model_is_overloaded():
         return f"audio from {model}"
 
     assert gemini.with_fallback(["big", "small"], call) == "audio from small"
-    assert tried == ["big", "small"]
+    # Timeouts are retried like busy errors (4 tries) before falling back.
+    assert tried == ["big"] * 4 + ["small"]
+    assert sleeps == [2, 4, 8]
+
+
+# --- Dropped connections ------------------------------------------------------
+
+
+def flaky(error: Exception, failures: int):
+    """A call that raises `error` the first `failures` times, then succeeds."""
+    attempts = []
+
+    def call():
+        attempts.append(1)
+        if len(attempts) <= failures:
+            raise error
+        return "ok"
+
+    return call, attempts
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        APIConnectionError("Server disconnected without sending a response."),
+        FakeTimeoutError("Request timed out."),
+        httpx.RemoteProtocolError("Server disconnected without sending a response."),
+        httpx.ConnectError("Connection refused"),
+        httpx.ReadTimeout("timed out"),
+        ConnectionResetError("Connection reset by peer"),
+        TimeoutError(),
+    ],
+    ids=lambda e: type(e).__name__,
+)
+def test_dropped_connections_are_retried_with_backoff(sleeps, error):
+    call, attempts = flaky(error, failures=2)
+    assert gemini.with_retries(call) == "ok"
+    assert len(attempts) == 3
+    assert sleeps == [2, 4]
+
+
+def test_wrapped_dropped_connection_is_retried(sleeps):
+    # The SDK sometimes raises its own error "from" the httpx one.
+    try:
+        raise httpx.ReadError("connection reset")
+    except httpx.ReadError as cause:
+        wrapped = RuntimeError("request failed")
+        wrapped.__cause__ = cause
+    call, attempts = flaky(wrapped, failures=1)
+    assert gemini.with_retries(call) == "ok"
+    assert len(attempts) == 2
+
+
+def test_dropped_connection_gives_up_after_4_tries(sleeps):
+    call, attempts = flaky(APIConnectionError("disconnected"), failures=99)
+    with pytest.raises(APIConnectionError):
+        gemini.with_retries(call)
+    assert len(attempts) == 4
+    assert sleeps == [2, 4, 8]  # same backoff, all well under MAX_RETRY_WAIT
+    assert max(sleeps) <= gemini.MAX_RETRY_WAIT
+
+
+def test_falls_back_when_connection_keeps_dropping(sleeps):
+    tried = []
+
+    def call(model):
+        tried.append(model)
+        if model == "big":
+            raise APIConnectionError("disconnected")
+        return f"audio from {model}"
+
+    assert gemini.with_fallback(["big", "small"], call) == "audio from small"
+    assert tried == ["big"] * 4 + ["small"]
+
+
+def test_dropped_connection_on_last_model_is_raised(sleeps):
+    def call(model):
+        raise httpx.RemoteProtocolError("disconnected")
+
+    with pytest.raises(httpx.RemoteProtocolError):
+        gemini.with_fallback(["big", "small"], call)
+
+
+@pytest.mark.parametrize("status", [400, 401, 403, 404])
+def test_real_errors_are_not_retried_and_dont_fall_back(sleeps, status):
+    # Bad requests and auth failures would fail the same way again, on any model.
+    tried = []
+
+    def call(model):
+        tried.append(model)
+        raise FakeAPIError(status)
+
+    with pytest.raises(FakeAPIError):
+        gemini.with_fallback(["big", "small"], call)
+    assert tried == ["big"]
+    assert sleeps == []
+
+
+def test_other_exceptions_are_not_mistaken_for_dropped_connections(sleeps):
+    call, attempts = flaky(ValueError("bad JSON"), failures=1)
+    with pytest.raises(ValueError):
+        gemini.with_retries(call)
+    assert len(attempts) == 1
 
 
 def test_no_fallback_for_bad_requests():

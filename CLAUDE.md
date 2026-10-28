@@ -45,12 +45,17 @@ Every Gemini call goes through these helpers. **Don't call the SDK without them.
   one call after the daily quota ran out, so a run hung for over an hour.
   `attempts=1` is the SDK's minimum (0 is bumped to 1); it still retries a
   dropped connection once.
-- `with_retries` retries 429/500/503 with backoff (2s, 4s, 8s), or Google's
-  `retry-after` if longer, but only up to `MAX_RETRY_WAIT` (30s). A longer
-  `retry-after` raises `QuotaExceeded` immediately. Timeouts aren't retried.
-- `with_fallback(models, call)` moves to the next model when one is busy after
-  retries, timed out, or out of quota. Both script and TTS use it.
-- Each request has a 120s timeout (`REQUEST_TIMEOUT`).
+- `with_retries` retries 429/500/503 **and dropped connections** (the SDK's
+  `APIConnectionError`/`APITimeoutError`, httpx transport errors, Python's
+  `ConnectionError`/`TimeoutError`, also when wrapped as `__cause__`) with
+  backoff (2s, 4s, 8s), or Google's `retry-after` if longer, but only up to
+  `MAX_RETRY_WAIT` (30s). A longer `retry-after` raises `QuotaExceeded`
+  immediately. Errors with a real status (400, 401, 403...) are never retried.
+- `with_fallback(models, call)` moves to the next model when one is still busy
+  or dropping connections after retries, or out of quota. Both script and TTS use it.
+- Each request has a 120s timeout (`REQUEST_TIMEOUT`). Since timeouts are
+  retried, a model that hangs every time can use up the whole run limit
+  (2 x 120s + waits) before fallback gets a turn.
 - `run_with_time_limit` caps a whole CLI run at `RUN_TIME_LIMIT_SECONDS` (300s).
   It runs the work in a daemon thread and stops waiting at the deadline, which is
   the only reliable way to escape a call stuck inside a library. A normal 3-minute
@@ -145,8 +150,6 @@ the official `mcp` SDK. In mcp 2.x, FastMCP is called `MCPServer`
 - Tests use an in-process `mcp.Client(mcp_server.mcp)` and fake
   `mcp_server.write_script` / `mcp_server.render_audio`. One test launches
   `briefcast mcp` over real stdio to check stdout stays clean.
-- Gemini sometimes drops a connection mid-TTS (`APIConnectionError`). `gemini.py`
-  doesn't treat that as "busy", so it is not retried and doesn't fall back.
 
 ## Sources (Stage 3)
 
