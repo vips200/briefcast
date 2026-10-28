@@ -5,11 +5,13 @@ tests what an agent actually sees. Gemini is never called: write_script and
 render_audio are replaced with fakes.
 """
 
+import json
 import sys
 import time
 from itertools import pairwise
 from pathlib import Path
 
+import httpx
 import pytest
 from mcp import Client, StdioServerParameters
 
@@ -34,6 +36,9 @@ def anyio_backend():
 def calls(monkeypatch, tmp_path):
     """Fake the Gemini steps and record what they were called with."""
     monkeypatch.setattr(settings, "output_dir", tmp_path / "output")
+    # Local mode, even if .env points the MCP server at a hosted API.
+    monkeypatch.setattr(settings, "remote_api_url", "")
+    monkeypatch.setattr(settings, "remote_api_key", "")
     recorded = {"script": [], "audio": 0}
 
     def fake_write_script(sources, minutes, mode, focus):
@@ -86,6 +91,7 @@ async def test_create_briefing_runs_the_pipeline(calls):
     assert out["title"] == FAKE_SCRIPT["title"]
     assert out["summary"] == FAKE_SCRIPT["summary"]
     assert out["duration_seconds"] == 42.0
+    assert out["feed_url"] is None  # local mode: no hosted feed
     mp3 = Path(out["mp3_path"])
     assert mp3.is_absolute() and mp3.read_bytes() == b"fake mp3"
     assert mp3.with_suffix(".json").is_file()  # script + citations saved alongside
@@ -144,6 +150,7 @@ async def test_tools_are_listed_with_descriptions():
             "summary",
             "duration_seconds",
             "mp3_path",
+            "feed_url",
         }
     minutes = tools["create_briefing"].input_schema["properties"]["minutes"]
     assert minutes["maximum"] == 15 and minutes["minimum"] == 1
@@ -275,3 +282,100 @@ async def test_briefcast_mcp_speaks_clean_stdio():
     async with Client(params) as client:
         tools = (await client.list_tools()).tools
     assert {t.name for t in tools} == {"create_briefing", "recap_agent_run"}
+
+
+# --- Remote mode (Stage 7) ---------------------------------------------------
+
+REMOTE_URL = "https://briefcast.example.run.app"
+REMOTE_KEY = "remote-test-key"
+FEED_URL = f"{REMOTE_URL}/feed/SECRET.xml"
+
+
+@pytest.fixture
+def remote(monkeypatch, tmp_path):
+    """Point the MCP server at a fake hosted API. Returns the requests it got."""
+    monkeypatch.setattr(settings, "output_dir", tmp_path / "output")
+    monkeypatch.setattr(settings, "remote_api_url", REMOTE_URL + "/")
+    monkeypatch.setattr(settings, "remote_api_key", REMOTE_KEY)
+    monkeypatch.setattr(mcp_server, "REMOTE_POLL_SECONDS", 0)
+    state = {"requests": [], "polls": 0, "final": "done", "post_status": 202}
+
+    def fail_locally(*args, **kwargs):
+        raise AssertionError("remote mode must not call Gemini on this machine")
+
+    monkeypatch.setattr(mcp_server, "write_script", fail_locally)
+
+    def api(request: httpx.Request) -> httpx.Response:
+        state["requests"].append(request)
+        path = request.url.path
+        if request.method == "POST" and path == "/v1/briefings":
+            if state["post_status"] != 202:
+                return httpx.Response(
+                    state["post_status"], json={"detail": "Rate limit: slow down."}
+                )
+            state["body"] = json.loads(request.content)
+            return httpx.Response(202, json={"id": "job1", "status": "queued"})
+        if path == "/v1/briefings/job1":
+            state["polls"] += 1
+            if state["polls"] < 3:
+                return httpx.Response(200, json={"id": "job1", "status": "running"})
+            return httpx.Response(200, json={
+                "id": "job1", "status": state["final"], "title": FAKE_SCRIPT["title"],
+                "script": FAKE_SCRIPT, "duration_seconds": 61.0,
+                "error": "Gemini quota used up" if state["final"] == "failed" else None,
+                # Deliberately another host: the key must never be sent there.
+                "audio_url": "https://elsewhere.example.com/files/job1.mp3",
+            })  # fmt: skip
+        if path == "/files/job1.mp3":
+            return httpx.Response(
+                200, content=b"remote mp3", headers={"content-type": "audio/mpeg"}
+            )
+        if path == "/v1/feed":
+            return httpx.Response(200, json={"feed_url": FEED_URL})
+        return httpx.Response(404, json={"detail": "Not found"})
+
+    monkeypatch.setattr(mcp_server, "_remote_transport", httpx.MockTransport(api))
+    return state
+
+
+@pytest.mark.anyio
+async def test_remote_mode_uses_the_api_and_returns_the_feed_url(remote):
+    progress = []
+    result = await call("recap_agent_run", {"log_text": "did things"}, progress)
+
+    assert not result.is_error
+    out = result.structured_content
+    assert out["feed_url"] == FEED_URL
+    assert out["title"] == FAKE_SCRIPT["title"]
+    assert out["duration_seconds"] == 61.0
+    mp3 = Path(out["mp3_path"])
+    assert mp3.read_bytes() == b"remote mp3"
+    assert json.loads(mp3.with_suffix(".json").read_text())["title"] == FAKE_SCRIPT["title"]
+
+    assert remote["body"] == {
+        "inputs": ["did things"],
+        "mode": "agent_recap",
+        "minutes": 3,
+        "focus": None,
+    }
+    for request in remote["requests"]:
+        assert request.url.host == "briefcast.example.run.app"  # never "elsewhere"
+        assert request.headers["Authorization"] == f"Bearer {REMOTE_KEY}"
+    values = [v for v, _, _ in progress]
+    assert all(a < b for a, b in pairwise(values))
+
+
+@pytest.mark.anyio
+async def test_remote_failure_comes_back_as_a_tool_error(remote):
+    remote["final"] = "failed"
+    result = await call("create_briefing", {"inputs": ["x"]})
+    assert "Gemini quota used up" in error_text(result)
+
+
+@pytest.mark.anyio
+async def test_remote_http_errors_explain_themselves_without_the_key(remote):
+    remote["post_status"] = 429
+    result = await call("create_briefing", {"inputs": ["x"]})
+    message = error_text(result)
+    assert "HTTP 429" in message and "Rate limit" in message
+    assert REMOTE_KEY not in message

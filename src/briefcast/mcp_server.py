@@ -15,6 +15,12 @@ Both run the same pipeline as `briefcast audio`, under the same run time
 limit and model fallback, and return the title, a short summary, the duration,
 and the absolute path of the mp3.
 
+Remote mode (Stage 7): when REMOTE_API_URL and REMOTE_API_KEY are set, the
+briefing is made by the hosted Briefcast API instead, so it also shows up in
+your private podcast feed. We wait for it, save a copy of the mp3 here, and
+the result includes feed_url. Without them, everything runs on this machine
+and feed_url is null.
+
 Built on the official MCP Python SDK. In mcp 2.x the class called "FastMCP"
 in older docs is named MCPServer.
 """
@@ -22,6 +28,7 @@ in older docs is named MCPServer.
 import asyncio
 import json
 import logging
+import time
 import uuid
 from datetime import datetime
 from typing import Annotated, Literal
@@ -35,7 +42,7 @@ from pydantic import BaseModel, Field
 from briefcast.audio import render_audio
 from briefcast.config import settings
 from briefcast.gemini import QuotaExceeded, TimeLimitExceeded, run_with_time_limit
-from briefcast.script import write_script
+from briefcast.script import summary_of, write_script
 from briefcast.sources import load_sources
 
 log = logging.getLogger("briefcast.mcp")
@@ -62,17 +69,15 @@ class BriefingResult(BaseModel):
     summary: str = Field(description="2-3 plain-text sentences on what the episode covers.")
     duration_seconds: float = Field(description="Length of the audio in seconds.")
     mp3_path: str = Field(description="Absolute path of the finished mp3 on this machine.")
+    feed_url: str | None = Field(
+        default=None,
+        description="The user's private podcast feed URL, where this episode also appears. "
+        "Only set when this server is connected to the hosted Briefcast API. It's a "
+        "secret: show it only to the user.",
+    )
 
 
 # --- The pipeline ------------------------------------------------------------
-
-
-def _summary(script: dict) -> str:
-    """The script's own summary, or a stand-in built from its first claims."""
-    if script.get("summary", "").strip():
-        return script["summary"].strip()
-    claims = [c["claim"] for c in script.get("citations", [])[:2]]
-    return " ".join(claims) or script["title"]
 
 
 def _output_path(mode: str):
@@ -115,15 +120,82 @@ def _generate(inputs: list[str], mode: str, minutes: int, focus: str | None, rep
     report("Done.", steps, steps)
     return BriefingResult(
         title=script["title"],
-        summary=_summary(script),
+        summary=summary_of(script),
         duration_seconds=audio["duration_seconds"],
         mp3_path=str(mp3_path),
     ).model_dump()
 
 
+# --- Remote mode: let the hosted API do the work -----------------------------
+
+REMOTE_POLL_SECONDS = 5
+# Tests replace this with an httpx.MockTransport that plays the API.
+_remote_transport: httpx.BaseTransport | None = None
+
+
+def _remote_enabled() -> bool:
+    return bool(settings.remote_api_url and settings.remote_api_key)
+
+
+def _api_json(response: httpx.Response) -> dict:
+    """The API's JSON reply, or a clear error with the API's own explanation."""
+    if response.is_error:
+        try:
+            detail = response.json().get("detail")
+        except ValueError:
+            detail = response.text[:200]
+        raise RuntimeError(f"The Briefcast API answered HTTP {response.status_code}: {detail}")
+    return response.json()
+
+
+def _generate_remote(inputs: list[str], mode: str, minutes: int, focus: str | None, report) -> dict:
+    """Same result as _generate, but the hosted API makes the briefing."""
+    report("Sending the briefing to the Briefcast API...", 0, None)
+    api = httpx.Client(
+        base_url=settings.remote_api_url.rstrip("/"),
+        headers={"Authorization": f"Bearer {settings.remote_api_key}"},
+        timeout=60,
+        transport=_remote_transport,
+    )
+    with api:
+        body = {"inputs": inputs, "mode": mode, "minutes": minutes, "focus": focus}
+        job = _api_json(api.post("/v1/briefings", json=body))
+        started, step = time.monotonic(), 0
+        while job["status"] not in ("done", "failed"):
+            time.sleep(REMOTE_POLL_SECONDS)
+            job = _api_json(api.get(f"/v1/briefings/{job['id']}"))
+            step += 1  # MCP progress values must keep rising
+            elapsed = time.monotonic() - started
+            report(f"The API is working on it ({job['status']}, {elapsed:.0f}s)...", step, None)
+        if job["status"] == "failed":
+            raise RuntimeError(f"The briefing failed on the API: {job['error']}")
+
+        # Download a local copy. We use the API's own path (not audio_url) so
+        # our key is only ever sent to REMOTE_API_URL.
+        audio = api.get(f"/files/{job['id']}.mp3")
+        if audio.is_error:
+            _api_json(audio)  # raises with the API's explanation
+        mp3_path = _output_path(mode)
+        mp3_path.parent.mkdir(parents=True, exist_ok=True)
+        mp3_path.write_bytes(audio.content)
+        mp3_path.with_suffix(".json").write_text(
+            json.dumps(job["script"], indent=2, ensure_ascii=False), encoding="utf-8"
+        )
+        feed = _api_json(api.get("/v1/feed"))["feed_url"]
+
+    report("Done.", step + 1, step + 1)
+    return BriefingResult(
+        title=job["title"],
+        summary=summary_of(job["script"]),
+        duration_seconds=job["duration_seconds"],
+        mp3_path=str(mp3_path),
+        feed_url=feed,
+    ).model_dump()
+
+
 def _redact(text: str) -> str:
     """Remove any secret that might have ended up in an error message."""
-    for secret in [settings.gemini_api_key, *settings.api_keys]:
+    for secret in [settings.gemini_api_key, *settings.api_keys, settings.remote_api_key]:
         if secret:
             text = text.replace(secret, "[redacted]")
     return text
@@ -182,13 +254,17 @@ async def _run(inputs: list[str], mode: str, minutes: int, focus: str | None, ct
         except Exception as e:  # noqa: BLE001 - progress is nice to have, never fatal
             log.info("Couldn't send a progress update (%s)", type(e).__name__)
 
+    # In remote mode the API applies its own time limit; we allow an extra
+    # minute on top for waiting in its queue and downloading the mp3.
+    remote = _remote_enabled()
+    limit = settings.run_time_limit_seconds + (60 if remote else 0)
     try:
         # asyncio.to_thread keeps the event loop free (for progress messages)
         # while run_with_time_limit enforces the same cap as the CLI and API.
         return await asyncio.to_thread(
             run_with_time_limit,
-            settings.run_time_limit_seconds,
-            _generate,
+            limit,
+            _generate_remote if remote else _generate,
             inputs,
             mode,
             minutes,
@@ -224,7 +300,8 @@ Focus = Annotated[
         "mode='two_host' is a general briefing; mode='agent_recap' explains an AI "
         "agent's run log (for that, recap_agent_run is simpler). Takes about 1-2 "
         "minutes and uses the user's Gemini quota. Returns the title, a short "
-        "summary, the duration, and the absolute path of the mp3."
+        "summary, the duration, and the absolute path of the mp3. When connected to the hosted API it also returns "
+        "feed_url, the user's private podcast feed where the episode appears."
     ),
 )
 async def create_briefing(
@@ -260,7 +337,8 @@ async def create_briefing(
         "written account of your work (commands, results, errors, decisions) as "
         "log_text; code and paths are paraphrased, not read aloud. Takes about 1-2 "
         "minutes. Returns the title, a short summary, the duration, and the "
-        "absolute path of the mp3."
+        "absolute path of the mp3. When connected to the hosted API it also returns "
+        "feed_url, the user's private podcast feed where the episode appears."
     ),
 )
 async def recap_agent_run(

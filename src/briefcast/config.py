@@ -63,6 +63,16 @@ class Settings(BaseSettings):
     # Briefings each API key may create per rolling hour. 0 turns it off.
     # Each one costs Gemini requests, so this protects your quota and bill.
     rate_limit_per_hour: int = 10
+    # Requests per minute to the private podcast feed and its mp3s, per feed
+    # (unknown feed tokens share one allowance). Podcast apps download audio
+    # in many small Range requests, so this is generous.
+    feed_rate_limit_per_minute: int = 120
+
+    # For the MCP server: the hosted Briefcast API and one of its API keys.
+    # When both are set, MCP briefings are made by the API (so they show up in
+    # your podcast feed) instead of on this machine.
+    remote_api_url: str = ""
+    remote_api_key: str = ""
 
     @property
     def api_keys(self) -> list[str]:

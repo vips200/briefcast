@@ -153,6 +153,14 @@ def _build_prompt(sources: list[str], minutes: int, focus: str | None) -> str:
     return "\n\n".join(parts)
 
 
+def summary_of(script: dict) -> str:
+    """The script's own summary, or a stand-in built from its first claims."""
+    if script.get("summary", "").strip():
+        return script["summary"].strip()
+    claims = [c["claim"] for c in script.get("citations", [])[:2]]
+    return " ".join(claims) or script["title"]
+
+
 # --- Main function -----------------------------------------------------------
 
 

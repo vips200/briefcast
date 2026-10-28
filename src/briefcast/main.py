@@ -4,13 +4,20 @@ Endpoints:
     POST /v1/briefings          queue a new briefing (202, returns its id)
     GET  /v1/briefings/{id}     status, script, and audio_url when done
     GET  /files/{id}.mp3        the finished audio
+    GET  /v1/feed               your private podcast feed URL
+    POST /v1/feed/rotate        replace that URL (the old one stops working)
+    GET  /feed/{token}.xml      the podcast feed itself (secret URL, no header)
+    GET  /feed/{token}/{id}.mp3 an episode's audio (secret URL, no header)
+    GET  /static/cover.png      the podcast cover art
     GET  /health                no auth, for checking the server is up
 
-Everything except /health needs "Authorization: Bearer <key>", where <key>
-is one of BRIEFCAST_API_KEYS in .env.
+/v1 and /files need "Authorization: Bearer <key>", where <key> is one of
+BRIEFCAST_API_KEYS in .env. Podcast apps can't send that header, so the
+/feed routes are protected by the secret token in their URL instead (see feed.py).
 """
 
 import logging
+import re
 import secrets
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -22,7 +29,7 @@ from fastapi.responses import FileResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field, HttpUrl
 
-from briefcast import __version__, db, jobs
+from briefcast import __version__, db, feed, jobs
 from briefcast.config import settings
 
 # Show our own INFO messages (job started/done/failed) in the server output.
@@ -35,6 +42,27 @@ if not _log.handlers:
     _handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
     _log.addHandler(_handler)
     _log.setLevel(logging.INFO)
+
+
+class _HideFeedTokens(logging.Filter):
+    """Blank out feed tokens in uvicorn's access log ("GET /feed/<token>.xml").
+
+    A feed URL works without any other secret, so it must never land in logs.
+    """
+
+    pattern = re.compile(r"/feed/[^/?\s]+")
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.args, tuple):
+            record.args = tuple(
+                self.pattern.sub("/feed/[token]", a) if isinstance(a, str) else a
+                for a in record.args
+            )
+        return True
+
+
+# uvicorn sets up its loggers before it imports this file, so this sticks.
+logging.getLogger("uvicorn.access").addFilter(_HideFeedTokens())
 
 
 @asynccontextmanager
@@ -54,10 +82,10 @@ app = FastAPI(title="Briefcast", version=__version__, lifespan=lifespan)
 _bearer = HTTPBearer(auto_error=False)
 
 
-def require_api_key(
+def require_valid_key(
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)],
 ) -> str:
-    """Check the bearer token and return the caller's owner id (a hash of it)."""
+    """Check the bearer token and return it (only the feed endpoints need it)."""
     token = credentials.credentials if credentials else ""
     # compare_digest takes the same time whether the first or last character
     # differs, so an attacker can't guess a key one character at a time.
@@ -71,11 +99,18 @@ def require_api_key(
             detail="Missing or invalid API key.",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    return db.owner_id(token)
+    return token
 
 
-# Add `owner: Owner` to an endpoint to require a valid API key.
+def require_api_key(api_key: Annotated[str, Depends(require_valid_key)]) -> str:
+    """Check the bearer token and return the caller's owner id (a hash of it)."""
+    return db.owner_id(api_key)
+
+
+# Add `owner: Owner` to an endpoint to require a valid API key. Use
+# `api_key: ApiKey` instead when the endpoint needs the key itself.
 Owner = Annotated[str, Depends(require_api_key)]
+ApiKey = Annotated[str, Depends(require_valid_key)]
 
 
 # --- Rate limit --------------------------------------------------------------
@@ -178,3 +213,59 @@ def get_audio(job_id: str, owner: Owner) -> FileResponse:
     if job is None or job["status"] != "done" or not Path(job["audio_path"]).is_file():
         raise HTTPException(status_code=404, detail="Audio not found (or not ready yet).")
     return FileResponse(job["audio_path"], media_type="audio/mpeg")
+
+
+# --- Podcast feed (Stage 7) --------------------------------------------------
+
+
+@app.get("/v1/feed")
+def get_feed_url(api_key: ApiKey) -> dict:
+    """Your private feed URL. Paste it into a podcast app; keep it secret."""
+    return {"feed_url": feed.feed_url(api_key)}
+
+
+@app.post("/v1/feed/rotate")
+def rotate_feed(api_key: ApiKey) -> dict:
+    """Replace your feed URL, e.g. if it leaked. The old URL starts giving 404."""
+    return {"feed_url": feed.rotate(api_key)}
+
+
+def _feed_owner(feed_token: str) -> str:
+    """The owner of a feed token, after the rate limit. Unknown tokens get 404.
+
+    404 (not 401) because there's nothing to log in to here: to anyone
+    without the right URL, the feed simply doesn't exist.
+    """
+    owner = feed.owner_for_token(feed_token)
+    if not feed.allow_request(owner or "unknown-token"):
+        raise HTTPException(status_code=429, detail="Too many feed requests; slow down.",
+                            headers={"Retry-After": str(feed.RATE_WINDOW_SECONDS)})  # fmt: skip
+    if owner is None:
+        raise HTTPException(status_code=404, detail="Not found.")
+    return owner
+
+
+# Podcast apps send HEAD requests to check a file before downloading it, so
+# these routes answer HEAD as well as GET.
+@app.api_route("/feed/{feed_token}.xml", methods=["GET", "HEAD"])
+def get_feed(feed_token: str) -> Response:
+    owner = _feed_owner(feed_token)
+    return Response(feed.build_rss(owner, feed_token), media_type="application/rss+xml")
+
+
+@app.api_route("/feed/{feed_token}/{job_id}.mp3", methods=["GET", "HEAD"])
+def get_feed_audio(feed_token: str, job_id: str) -> FileResponse:
+    owner = _feed_owner(feed_token)
+    # Only the owner's own episodes: another user's job id gives the same 404.
+    if feed.episode_for(owner, job_id) is None:
+        raise HTTPException(status_code=404, detail="Not found.")
+    # FileResponse handles Range requests (206 Partial Content), which podcast
+    # apps use to stream and to resume downloads.
+    return FileResponse(feed.mp3_path(job_id), media_type="audio/mpeg")
+
+
+@app.get("/static/cover.png", response_class=FileResponse)
+def get_cover() -> FileResponse:
+    # Public on purpose: podcast apps fetch the cover without any secret.
+    return FileResponse(feed.COVER_PATH, media_type="image/png",
+                        headers={"Cache-Control": "public, max-age=86400"})  # fmt: skip

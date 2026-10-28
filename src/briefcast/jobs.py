@@ -16,11 +16,11 @@ import time
 
 import httpx
 
-from briefcast import db, safe_http
+from briefcast import db, feed, safe_http
 from briefcast.audio import render_audio
 from briefcast.config import settings
 from briefcast.gemini import run_with_time_limit
-from briefcast.script import write_script
+from briefcast.script import summary_of, write_script
 from briefcast.sources import load_sources
 
 log = logging.getLogger("briefcast.jobs")
@@ -99,6 +99,19 @@ def run_job(job_id: str) -> None:
             audio_path=str(mp3_path),
         )
         log.info("Job %s done in %.0fs", job_id, time.monotonic() - started)
+        try:
+            # The podcast feed is built from this file, not from SQLite, so
+            # the episode survives a restart (see feed.py).
+            feed.write_episode(
+                job,
+                result["script"]["title"],
+                summary_of(result["script"]),
+                result["duration_seconds"],
+                mp3_path,
+            )
+        except OSError as e:
+            # The briefing itself worked; it just won't appear in the feed.
+            log.warning("Job %s: couldn't save its feed episode: %s", job_id, type(e).__name__)
 
     notify_webhook(job_id)
 

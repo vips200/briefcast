@@ -8,7 +8,8 @@ input loading from text/files/URLs plus an agent-log recap mode (`sources.py`),
 a FastAPI job API with SQLite storage (`main.py`, `jobs.py`, `db.py`), and an
 MCP server for AI agents (`mcp_server.py`). Stage 6a (prepared, not deployed):
 SSRF guard (`safe_http.py`), API size and rate limits, Dockerfile, and
-`DEPLOY.md` for Google Cloud Run.
+`DEPLOY.md` for Google Cloud Run (deployed in us-east1). Stage 7: a private
+podcast feed per API key (`feed.py`).
 
 ## How it will work (planned pipeline)
 
@@ -138,6 +139,32 @@ while editing code; it's off by default because a reload marks running jobs fail
 - Tests fake `jobs.write_script` and `jobs.render_audio` and point the DB and
   output folder at `tmp_path`.
 
+## Podcast feed (Stage 7, `feed.py`)
+
+- `GET /v1/feed` (bearer) returns `{feed_url}`; `POST /v1/feed/rotate`
+  returns a new one and the old URL starts giving 404.
+- Feed token = HMAC-SHA256(API key, `briefcast-feed:<generation>`), base64url,
+  43 chars. It can't be reversed into the API key. `generation` (rotations so
+  far) is stored in `output/feeds/<owner>.json` (absent = 0), so tokens survive
+  restarts. Lookups try every configured key with `compare_digest`.
+- `GET|HEAD /feed/{token}.xml`: RSS 2.0 + iTunes tags, newest 100 episodes,
+  `itunes:block` Yes. `GET|HEAD /feed/{token}/{job_id}.mp3` needs no header;
+  Starlette's FileResponse does Range (206). Job ids must be 32 hex chars and
+  belong to the token's owner. `/static/cover.png` (1400x1400) is public;
+  regenerate it with `uv run --with pillow python scripts/make_cover.py`.
+- When a job finishes, `jobs.py` writes `output/<job id>.episode.json` (id,
+  owner, title, summary, duration_seconds, created_at, size). The feed is
+  built only from these files (cached in memory once read), never SQLite,
+  so it survives Cloud Run restarts. They store the owner (sha256 of the
+  API key), not a feed-token hash, so rotating keeps the episodes.
+- Unknown tokens give 404, never 401. Rate limit: `FEED_RATE_LIMIT_PER_MINUTE`
+  (120) per owner, in memory, plus one shared allowance for unknown tokens.
+- Feed tokens are secrets: a filter on `uvicorn.access` (`main._HideFeedTokens`)
+  replaces them with `[token]`. Cloud Run's own request logs still record
+  full URLs (in your project only).
+- Briefings made before Stage 7, or by the CLI, have no episode file and
+  aren't in the feed.
+
 ## MCP server (Stage 5)
 
 `uv run briefcast mcp` runs an MCP server over stdio (`mcp_server.py`), built on
@@ -157,6 +184,11 @@ the official `mcp` SDK. In mcp 2.x, FastMCP is called `MCPServer`
   values to keep rising.
 - Every failure is raised as a `ToolError` with a friendly message
   (`_friendly_error`), with the Gemini key and API keys redacted.
+- **Remote mode** (Stage 7): with `REMOTE_API_URL` and `REMOTE_API_KEY` set,
+  the tools POST to the hosted API instead of running locally, poll every 5s,
+  download `/files/{id}.mp3` (never `audio_url`, so the key only goes to
+  REMOTE_API_URL), and return `feed_url` too. Without them `feed_url` is null.
+  Tests fake the API with `mcp_server._remote_transport` (an httpx.MockTransport).
 - stdout is the protocol channel. Our output goes to stderr, and the SDK also
   points fd 1 at stderr while it runs. The `briefcast` logger is INFO with
   `propagate=False` (otherwise the SDK's root handler prints each line twice);
@@ -251,9 +283,12 @@ briefcast/
 │   ├── main.py          # FastAPI app: endpoints and bearer auth
 │   ├── mcp_server.py    # Stage 5: MCP server (stdio) for AI agents
 │   ├── safe_http.py     # HTTP that refuses private/local addresses (SSRF guard)
+│   ├── feed.py          # Stage 7: private podcast feed (tokens, episodes, RSS)
+│   ├── static/cover.png # podcast cover art (1400x1400)
 │   ├── script.py        # Stage 1: sources -> two-host script via Gemini
 │   ├── audio.py         # Stage 2: script -> mp3 via Gemini TTS + ffmpeg
 │   └── sources.py       # Stage 3: text / files / URLs -> source texts
+├── scripts/make_cover.py # draws static/cover.png (run with --with pillow)
 ├── samples/             # example inputs for trying things out
 │   ├── heat_pumps.txt   # two articles, split by ---
 │   └── agent_run.log    # a coding agent's run log, for --mode agent_recap

@@ -14,7 +14,37 @@ uv run briefcast audio samples/heat_pumps.txt --minutes 3
 See [CLAUDE.md](CLAUDE.md) for the full guide (CLI, web API, configuration).
 To host the API on Google Cloud Run, follow [DEPLOY.md](DEPLOY.md).
 
-## Use Briefcast from Claude / Cursor
+## Add your feed to your podcast app
+
+Every briefing you make through the hosted API (see [DEPLOY.md](DEPLOY.md))
+also lands in your own private podcast feed, so it shows up on your phone
+like any other show.
+
+1. Get your feed URL (it's tied to your API key):
+
+   ```bash
+   curl -H "Authorization: Bearer $KEY" https://YOUR-SERVICE.run.app/v1/feed
+   ```
+
+2. Add it to your app as a show "by URL":
+   - **Apple Podcasts** (iPhone): *Library* tab → *•••* (top right) → *Follow a Show by URL...*
+   - **Overcast**: *+* (top right) → *Add URL*
+   - **Pocket Casts**: *Search* → paste the URL into the search box
+
+New episodes appear the next time the app refreshes the feed (usually within
+the hour; pull down to refresh sooner).
+
+**Keep the URL secret.** Anyone who has it can listen, without needing your
+API key. The feed is marked so Apple won't list it publicly. If the URL leaks,
+replace it; the old one stops working at once, and your episodes move to the
+new one:
+
+```bash
+curl -X POST -H "Authorization: Bearer $KEY" https://YOUR-SERVICE.run.app/v1/feed/rotate
+```
+
+Then add the new URL to your app and remove the old show.
+
 
 Briefcast includes an MCP server, so an AI agent can make briefings itself. It
 has two tools:
@@ -23,7 +53,13 @@ has two tools:
 - `recap_agent_run`: "turn what you just did into an audio recap"
 
 Both return the title, a 2-3 sentence summary, the duration, and the absolute
-path of the mp3 (saved in `output/`). The tools never read local files: the agent
+path of the mp3 (saved in `output/`).
+
+To have agent briefings show up in your podcast feed too, point the MCP server
+at your hosted API by adding two lines to `.env`: `REMOTE_API_URL` (your
+service URL) and `REMOTE_API_KEY` (your Briefcast API key). The briefing is
+then made in the cloud, a copy of the mp3 is still saved here, and the result
+also includes `feed_url`. The tools never read local files: the agent
 passes text or URLs. Each run takes about 1-2 minutes and uses your Gemini quota.
 
 **Claude Code** (run once, from anywhere; use your own path to this folder):
