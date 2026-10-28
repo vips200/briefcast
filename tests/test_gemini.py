@@ -74,9 +74,9 @@ def test_falls_back_when_first_model_keeps_timing_out(sleeps):
         return f"audio from {model}"
 
     assert gemini.with_fallback(["big", "small"], call) == "audio from small"
-    # Timeouts are retried like busy errors (4 tries) before falling back.
-    assert tried == ["big"] * 4 + ["small"]
-    assert sleeps == [2, 4, 8]
+    # A timeout gets one retry (2 tries in all), then we fall back.
+    assert tried == ["big", "big", "small"]
+    assert sleeps == [2]
 
 
 # --- Dropped connections ------------------------------------------------------
@@ -99,20 +99,73 @@ def flaky(error: Exception, failures: int):
     "error",
     [
         APIConnectionError("Server disconnected without sending a response."),
-        FakeTimeoutError("Request timed out."),
         httpx.RemoteProtocolError("Server disconnected without sending a response."),
         httpx.ConnectError("Connection refused"),
-        httpx.ReadTimeout("timed out"),
         ConnectionResetError("Connection reset by peer"),
-        TimeoutError(),
     ],
     ids=lambda e: type(e).__name__,
 )
 def test_dropped_connections_are_retried_with_backoff(sleeps, error):
-    call, attempts = flaky(error, failures=2)
+    call, attempts = flaky(error, failures=3)
     assert gemini.with_retries(call) == "ok"
-    assert len(attempts) == 3
-    assert sleeps == [2, 4]
+    assert len(attempts) == 4  # the full 4 tries
+    assert sleeps == [2, 4, 8]
+
+
+TIMEOUTS = [
+    FakeTimeoutError("Request timed out."),  # like the SDK's APITimeoutError
+    httpx.ReadTimeout("timed out"),
+    httpx.ConnectTimeout("timed out"),
+    TimeoutError(),
+]
+
+
+@pytest.mark.parametrize("error", TIMEOUTS, ids=lambda e: type(e).__name__)
+def test_a_timeout_is_retried_once(sleeps, error):
+    call, attempts = flaky(error, failures=1)
+    assert gemini.with_retries(call) == "ok"
+    assert len(attempts) == 2
+    assert sleeps == [2]
+
+
+@pytest.mark.parametrize("error", TIMEOUTS, ids=lambda e: type(e).__name__)
+def test_a_second_timeout_is_raised_for_fallback(sleeps, error):
+    call, attempts = flaky(error, failures=99)
+    with pytest.raises(type(error)):
+        gemini.with_retries(call)
+    assert len(attempts) == 2  # one try plus one retry, not four
+    assert sleeps == [2]
+
+
+def test_timeouts_and_drops_are_counted_separately(sleeps):
+    # A drop, a timeout, another drop, then success: only one timeout, so
+    # we keep going. Two timeouts would have stopped it.
+    errors = iter([APIConnectionError("x"), FakeTimeoutError(), APIConnectionError("x")])
+
+    def call():
+        error = next(errors, None)
+        if error:
+            raise error
+        return "ok"
+
+    assert gemini.with_retries(call) == "ok"
+    assert sleeps == [2, 4, 8]
+
+
+def test_wrapped_timeout_counts_as_a_timeout(sleeps):
+    wrapped = RuntimeError("request failed")
+    wrapped.__cause__ = httpx.ReadTimeout("timed out")
+    call, attempts = flaky(wrapped, failures=99)
+    with pytest.raises(RuntimeError):
+        gemini.with_retries(call)
+    assert len(attempts) == 2
+
+
+def test_hung_model_still_leaves_time_for_fallback():
+    # Worst case for one model: two timeouts plus the 2s wait between them.
+    worst_case = 2 * gemini.REQUEST_TIMEOUT + 2
+    assert gemini.REQUEST_TIMEOUT == 90
+    assert worst_case + gemini.REQUEST_TIMEOUT < settings.run_time_limit_seconds
 
 
 def test_wrapped_dropped_connection_is_retried(sleeps):

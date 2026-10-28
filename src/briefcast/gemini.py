@@ -6,8 +6,8 @@ servers the same way.
 
 How long can one run take? Three layers keep it bounded:
 1. Each request has a REQUEST_TIMEOUT.
-2. Our own retries (with_retries) are short and few (busy errors, dropped
-   connections, and timeouts are retried; real errors aren't). The SDK's hidden retries
+2. Our own retries (with_retries) are short and few (busy errors and dropped
+   connections are retried 3 times, timeouts once; real errors never). The SDK's hidden retries
    are switched off for error responses (see get_client), and we never wait
    longer than MAX_RETRY_WAIT, whatever Google's "retry after" says.
 3. run_with_time_limit caps the whole run, as a backstop for anything we
@@ -30,9 +30,15 @@ RETRYABLE_STATUS = {429, 500, 503}
 
 # Seconds per request. Without a timeout a stuck request can hang forever.
 # Real calls have taken under a minute (script ~30-60s, a 450-word TTS chunk
-# ~60s), so two minutes is generous without letting one call eat the whole
-# run's time limit.
-REQUEST_TIMEOUT = 120
+# ~35-60s), so 90s leaves headroom. It's also short enough that a model that
+# hangs every time (two tries: 90s + 2s + 90s) still leaves the fallback model
+# about two minutes of the 5-minute run limit.
+REQUEST_TIMEOUT = 90
+
+# How many times to retry a request that timed out, before falling back.
+# Lower than for other errors: a timeout already cost REQUEST_TIMEOUT seconds,
+# and a model that's hanging usually keeps hanging.
+TIMEOUT_RETRIES = 1
 
 # The longest we'll wait before retrying, in seconds. If Google asks for a
 # longer wait, it's not a brief spike: usually a daily quota is used up (the
@@ -90,6 +96,15 @@ def _is_dropped_connection(e: BaseException) -> bool:
     return False
 
 
+def _is_timeout(e: BaseException) -> bool:
+    """True if the request timed out (a kind of dropped connection)."""
+    while e is not None:
+        if isinstance(e, httpx.TimeoutException | TimeoutError) or "Timeout" in type(e).__name__:
+            return True
+        e = e.__cause__
+    return False
+
+
 def _retry_after(e: Exception) -> float | None:
     """Seconds Google asked us to wait (the Retry-After header), if it said."""
     response = getattr(e, "response", None)
@@ -107,7 +122,11 @@ def _describe_wait(seconds: float) -> str:
 
 def with_retries(call, attempts: int = 4):
     """Run call(), retrying with exponential backoff (2s, 4s, 8s) on busy errors
-    and dropped connections (including timeouts).
+    and dropped connections.
+
+    Timeouts are retried only TIMEOUT_RETRIES times (then raised, so
+    with_fallback can try the next model), since each one already took
+    REQUEST_TIMEOUT seconds.
 
     If Google says how long to wait, we wait that long instead, but only up to
     MAX_RETRY_WAIT. A longer wait raises QuotaExceeded straight away.
@@ -115,6 +134,7 @@ def with_retries(call, attempts: int = 4):
     Anything else (a bad request, a bad key) is raised at once: retrying
     wouldn't fix it.
     """
+    timeouts = 0
     for attempt in range(attempts):
         try:
             return call()
@@ -123,6 +143,10 @@ def with_retries(call, attempts: int = 4):
             dropped = status is None and _is_dropped_connection(e)
             if status not in RETRYABLE_STATUS and not dropped:
                 raise
+            if dropped and _is_timeout(e):
+                timeouts += 1
+                if timeouts > TIMEOUT_RETRIES:
+                    raise
             retry_after = _retry_after(e)
             if retry_after is not None and retry_after > MAX_RETRY_WAIT:
                 raise QuotaExceeded(

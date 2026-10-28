@@ -51,11 +51,13 @@ Every Gemini call goes through these helpers. **Don't call the SDK without them.
   backoff (2s, 4s, 8s), or Google's `retry-after` if longer, but only up to
   `MAX_RETRY_WAIT` (30s). A longer `retry-after` raises `QuotaExceeded`
   immediately. Errors with a real status (400, 401, 403...) are never retried.
+- **Timeouts get only one retry** (`TIMEOUT_RETRIES`), then go to fallback. Other
+  drops and busy errors get the full 4 tries; the two are counted separately.
 - `with_fallback(models, call)` moves to the next model when one is still busy
   or dropping connections after retries, or out of quota. Both script and TTS use it.
-- Each request has a 120s timeout (`REQUEST_TIMEOUT`). Since timeouts are
-  retried, a model that hangs every time can use up the whole run limit
-  (2 x 120s + waits) before fallback gets a turn.
+- Each request has a 90s timeout (`REQUEST_TIMEOUT`). Real calls take about
+  30-60s. A model that hangs every time costs at most 90 + 2 + 90 = 182s,
+  leaving the fallback model about two minutes of the run limit.
 - `run_with_time_limit` caps a whole CLI run at `RUN_TIME_LIMIT_SECONDS` (300s).
   It runs the work in a daemon thread and stops waiting at the deadline, which is
   the only reliable way to escape a call stuck inside a library. A normal 3-minute
