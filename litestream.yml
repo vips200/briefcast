@@ -1,0 +1,17 @@
+# Litestream config, used only inside the Cloud Run container (see start.sh).
+#
+# Litestream copies every change to the SQLite job database into the Cloud
+# Storage bucket within about a second, and when a new container starts with
+# no database, it downloads the latest copy first. So job history survives
+# restarts and deploys. https://litestream.io
+#
+# LITESTREAM_BUCKET is filled in by start.sh (Litestream expands $VARS here).
+# The copy lives under litestream/ in the same bucket as the mp3s; the feed
+# only looks at the bucket's top level, so it never sees these files.
+dbs:
+  - path: /app/data/briefcast.db
+    # Download the latest copy at startup if the file isn't there yet (it never
+    # is on a fresh Cloud Run container). First run with no copy: start empty.
+    restore-if-db-not-exists: true
+    replica:
+      url: gs://${LITESTREAM_BUCKET}/litestream/briefcast.db

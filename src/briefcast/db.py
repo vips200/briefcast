@@ -55,6 +55,9 @@ def connect() -> sqlite3.Connection:
 
 def init() -> None:
     with closing(connect()) as conn, conn:
+        # WAL ("write-ahead log") mode is what Litestream copies from (see
+        # litestream.yml). It's saved in the file, so setting it once is enough.
+        conn.execute("PRAGMA journal_mode = WAL")
         conn.execute(SCHEMA)
 
 

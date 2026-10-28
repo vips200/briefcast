@@ -34,10 +34,16 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends ffmpeg \
     && rm -rf /var/lib/apt/lists/*
 
+# Litestream keeps the SQLite job database copied to Cloud Storage so it
+# survives restarts (see litestream.yml). One static program, copied from the
+# official image, pinned like uv above.
+COPY --from=litestream/litestream:0.5.17 /usr/local/bin/litestream /usr/local/bin/litestream
+
 # Run as a normal user, not root, so a bug can do less damage.
 RUN useradd --create-home --uid 1000 briefcast
 WORKDIR /app
 COPY --from=build --chown=briefcast:briefcast /app /app
+COPY start.sh litestream.yml ./
 RUN mkdir -p output data && chown briefcast:briefcast output data
 USER briefcast
 
@@ -49,5 +55,6 @@ ENV PATH="/app/.venv/bin:$PATH" PYTHONUNBUFFERED=1 PORT=8080
 # 0.0.0.0 means "accept connections from outside the container", which is
 # needed for Cloud Run to reach it; it's only reachable through Cloud Run.
 # One process only: the job queue lives in memory (see jobs.py).
-# `exec` lets uvicorn receive Cloud Run's shutdown signal directly.
-CMD ["sh", "-c", "exec uvicorn briefcast.main:app --host 0.0.0.0 --port ${PORT}"]
+# start.sh runs uvicorn, wrapped in Litestream when on Cloud Run. Run through
+# `sh` so the file doesn't need its executable bit set.
+CMD ["sh", "/app/start.sh"]

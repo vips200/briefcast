@@ -5,6 +5,7 @@ and the database and output folder live in a temporary directory per test.
 """
 
 import time
+from contextlib import closing
 from pathlib import Path
 
 import httpx
@@ -53,7 +54,27 @@ def calls(monkeypatch, tmp_path):
 
     monkeypatch.setattr(jobs, "write_script", fake_write_script)
     monkeypatch.setattr(jobs, "render_audio", fake_render_audio)
-    return counts
+    yield counts
+    # The worker thread is shared by all tests. If a test ends while its jobs
+    # are still queued, the worker would run them after the fakes above are
+    # removed: calling real Gemini and stalling the next tests. So wait first.
+    wait_for_idle_worker()
+
+
+def wait_for_idle_worker() -> None:
+    """Wait (max 5s) until no job in the test database is queued or running."""
+    if not settings.database_path.exists():
+        return  # this test never created a job
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        with closing(db.connect()) as conn:
+            busy = conn.execute(
+                "SELECT COUNT(*) FROM jobs WHERE status IN ('queued', 'running')"
+            ).fetchone()[0]
+        if busy == 0:
+            return
+        time.sleep(0.02)
+    raise AssertionError("background jobs were still running when the test ended")
 
 
 @pytest.fixture
@@ -378,3 +399,10 @@ def test_api_jobs_apply_the_size_limit_after_fetching(client, calls, monkeypatch
     assert job["status"] == "failed"
     assert "the limit is 5,000" in job["error"]
     assert calls["script"] == 0
+
+
+def test_database_uses_wal_mode(calls):
+    # Litestream (which backs the database up on Cloud Run) needs WAL mode.
+    db.init()
+    with closing(db.connect()) as conn:
+        assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"

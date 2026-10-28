@@ -277,8 +277,10 @@ deploy, and occasionally for maintenance. After that:
 - Job history and the hourly rate-limit counts start from zero.
 - Saved files also use up the container's memory (about 2 MB per 3-minute mp3).
 
-**Already done if you followed step 4b and 5: option B below.** mp3s are
-safe in the bucket; only the job records (SQLite) still reset.
+**Already done if you followed step 4b and 5: option C below.** mp3s are
+safe in the bucket (B), and the image's start script runs Litestream, which
+keeps the job records (SQLite) backed up in the same bucket (C). Nothing to
+set up: it finds the bucket `briefcast-audio-<project id>` by itself.
 
 Jobs still work fine while the container is up, so a caller who downloads the
 mp3 soon after it's done won't notice. But it isn't a place to keep things.
@@ -292,7 +294,7 @@ mp3 soon after it's done won't notice. But it isn't a place to keep things.
 | **C. B + Litestream copying SQLite to the bucket** | small: change the start command, add a config file | pennies | yes | yes |
 | **D. Move jobs to Firestore or Cloud SQL** | real code changes | Firestore: free tier; Cloud SQL: about $10+/month | yes | yes |
 
-**Recommendation: B now, C when job history matters.**
+**What Briefcast uses: C.** (B came first, Litestream was added later.)
 
 **B** is the simplest and cheapest real fix. Cloud Run can mount a Cloud
 Storage bucket as a folder (*Cloud Storage FUSE*), so the app keeps writing
@@ -313,6 +315,19 @@ program that runs next to the app, streams every SQLite change to the bucket,
 and restores the database when a new container starts. SQLite stays SQLite,
 and our code doesn't change. This only works with one instance, which we
 already require.
+
+How it's wired: `start.sh` (the image's start command) runs the API inside
+`litestream replicate`, using `litestream.yml`. The backup lives in the
+bucket under `litestream/`. Changes are copied within about a second, and
+the last ones are uploaded when Cloud Run stops the container. One caution:
+during a deploy the old and new containers run side by side for a moment, so
+**don't deploy while a briefing is running** (it would be cut off anyway).
+
+To check the backup is there:
+
+```bash
+gcloud storage ls -r gs://briefcast-audio-$(gcloud config get-value project)/litestream/ | head
+```
 
 **D** is what you'd do to run more than one instance or for heavy traffic.
 For a personal or small-team API, it's more moving parts than Briefcast needs
