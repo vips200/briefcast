@@ -198,6 +198,25 @@ def test_cover_is_a_public_square_png_of_at_least_1400px(client):
     assert width == height >= 1400
 
 
+def test_every_url_in_the_feed_answers_head_and_get_without_auth(client):
+    # Apple Podcasts checks the feed, the cover and each episode with HEAD
+    # before using them; a 405 on any of them can make it refuse the show.
+    make_episode(client)
+    path = feed_path(client)
+    channel = parse(client.get(path)).find("channel")
+    urls = [
+        path,
+        channel.find(f"{ITUNES}image").get("href"),
+        channel.findtext("image/url"),
+        *[e.get("url") for e in channel.iter("enclosure")],
+    ]
+    for url in urls:
+        url = url.removeprefix("http://testserver")
+        assert client.head(url).status_code == 200, url
+        assert client.get(url).status_code == 200, url
+    assert client.head("/static/cover.png").headers["content-type"] == "image/png"
+
+
 # --- Rotation ----------------------------------------------------------------
 
 

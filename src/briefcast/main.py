@@ -264,8 +264,9 @@ def get_feed_audio(feed_token: str, job_id: str) -> FileResponse:
     return FileResponse(feed.mp3_path(job_id), media_type="audio/mpeg")
 
 
-@app.get("/static/cover.png", response_class=FileResponse)
+@app.api_route("/static/cover.png", methods=["GET", "HEAD"], response_class=FileResponse)
 def get_cover() -> FileResponse:
     # Public on purpose: podcast apps fetch the cover without any secret.
+    # HEAD too: Apple checks the artwork with a HEAD request first.
     return FileResponse(feed.COVER_PATH, media_type="image/png",
                         headers={"Cache-Control": "public, max-age=86400"})  # fmt: skip
