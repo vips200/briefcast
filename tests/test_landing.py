@@ -30,7 +30,9 @@ def test_landing_page():
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("text/html")
     page = response.text
-    assert "Hear what your AI coding agent did, as a podcast on your phone." in page
+    assert "Your AI agent's work, as a podcast on your iPhone." in page
+    # The sample player sits in the hero, before the waitlist form.
+    assert page.index('src="/static/sample.mp3"') < page.index('action="/waitlist"')
     assert 'src="/static/sample.mp3"' in page
     assert 'action="/waitlist"' in page
     # Locked down: nothing loads from other sites.
