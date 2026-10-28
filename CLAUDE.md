@@ -107,8 +107,10 @@ Every Gemini call goes through these helpers. **Don't call the SDK without them.
 `uv run briefcast serve` starts it at http://127.0.0.1:8000 (add `--reload`
 while editing code; it's off by default because a reload marks running jobs failed).
 
-- `POST /v1/briefings` with `{inputs, mode, minutes (1-15), focus?, webhook_url?}`
-  stores a queued job and returns **202** `{id, status: "queued"}` at once.
+- `POST /v1/briefings` with `{inputs, mode, minutes (1-15), focus?, webhook_url?,
+  project?}` stores a queued job and returns **202** `{id, status: "queued"}` at
+  once. `project` (max 200 chars, tidied and cut to 60 by `script.clean_project`)
+  is passed to `write_script`; GET returns it too.
 - `GET /v1/briefings/{id}` returns status (`queued`/`running`/`done`/`failed`),
   title, script, `duration_seconds`, `error`, and `audio_url` when done.
 - `GET /files/{id}.mp3` serves the audio. `GET /health` returns `{"ok": true}`.
@@ -164,9 +166,10 @@ while editing code; it's off by default because a reload marks running jobs fail
   belong to the token's owner. `/static/cover.png` (1400x1400) is public;
   regenerate it with `uv run --with pillow python scripts/make_cover.py`.
 - When a job finishes, `jobs.py` writes `output/<job id>.episode.json` (id,
-  owner, title, summary, key_points, sources [{url, title}], duration_seconds,
-  created_at, size). Show notes (`feed.show_notes_html`: summary, key points,
-  linked sources, all HTML-escaped) go in `<description>` and
+  owner, title, project, summary, key_points, sources [{url, title}],
+  duration_seconds, created_at, size). Show notes (`feed.show_notes_html`:
+  "Project: X" line if set, summary, key points, linked sources, all
+  HTML-escaped) go in `<description>` and
   `<content:encoded>`. Key points come from the script's own `key_points`
   (same Gemini call), else its citation claims (`script.key_points_of`).
   Source links come from the "Web page:" header (`sources.source_link`).
@@ -188,10 +191,22 @@ while editing code; it's off by default because a reload marks running jobs fail
 the official `mcp` SDK. In mcp 2.x, FastMCP is called `MCPServer`
 (`mcp.server.mcpserver`). Setup for Claude Code / desktop / Cursor is in README.md.
 
-- Tools: `create_briefing(inputs, mode="agent_recap", minutes=3, focus=None)` and
-  `recap_agent_run(log_text, focus=None)` (agent_recap, 3 minutes). Both return
-  `{title, summary, duration_seconds, mp3_path}` (absolute path in `output/`,
-  with the script JSON next to it).
+- Tools: `create_briefing(inputs, mode="agent_recap", minutes=3, focus=None,
+  project=None)` and `recap_agent_run(log_text, focus=None, project=None)`
+  (agent_recap, 3 minutes). Both return
+  `{title, summary, duration_seconds, mp3_path, project}` (absolute path in
+  `output/`, with the script JSON next to it).
+- **Project names**: Claude Code sets `CLAUDE_PROJECT_DIR` (and `CLAUDECODE=1`)
+  for the MCP servers it starts, even with `uv run --directory`; we read it as
+  `settings.claude_project_dir`. `detect_project`: the tool's `project`
+  argument, else that folder's git `origin` repo name, else its git top folder
+  name, else the folder name; no `CLAUDE_PROJECT_DIR` = no project. MCP
+  "roots" aren't used (deprecated in the 2026-07-28 spec). Then
+  `script.apply_project` makes the title `"<project> — <title>"` and, if the
+  first sentence doesn't name it, prepends "Today we're talking about X."
+  (the prompt asks Gemini to say it first anyway). Remote mode sends
+  `project` to the API. Tests set `claude_project_dir` to "" (they may run
+  inside Claude Code).
 - `summary` comes from the script itself (`Script.summary`, written by Gemini in
   the same call). If it's empty, the first citation claims are used instead
   (`script.summary_of`).

@@ -98,3 +98,54 @@ def test_key_points_prefer_the_scripts_own_then_fall_back_to_claims():
         "Claim 0",
         "Claim 1",
     ]
+
+
+# --- Project names -----------------------------------------------------------
+
+
+def test_prompt_asks_for_the_project_name_first():
+    prompt = _build_prompt(["alpha"], minutes=1, focus=None, project="Briefcast")
+    assert 'project "Briefcast"' in prompt
+    assert "very first sentence" in prompt
+    assert "project" not in _build_prompt(["alpha"], minutes=1, focus=None)
+
+
+def test_apply_project_prefixes_the_title_and_names_it_first():
+    raw = {
+        "title": "Tests Are Green Again",
+        "turns": [
+            {"speaker": "Host A", "text": "So the agent fixed the tests. Want details?"},
+            {"speaker": "Host B", "text": "Always."},
+        ],
+    }
+    result = script.apply_project(raw, "Briefcast")
+    assert result["title"] == "Briefcast — Tests Are Green Again"
+    # The first sentence didn't name the project, so an intro was added.
+    assert result["turns"][0]["text"].startswith("Today we're talking about Briefcast. So the")
+    assert result["project"] == "Briefcast"
+
+    # Running it again changes nothing (no double prefix or intro).
+    again = script.apply_project(result, "Briefcast")
+    assert again["title"] == "Briefcast — Tests Are Green Again"
+    assert again["turns"][0]["text"].count("Briefcast") == 1
+
+
+def test_apply_project_keeps_a_first_sentence_that_already_names_it():
+    raw = {
+        "title": "Done",
+        "turns": [{"speaker": "Host A", "text": "Welcome to the briefcast recap! It went well."}],
+    }
+    result = script.apply_project(raw, "Briefcast")  # case doesn't matter
+    assert result["turns"][0]["text"] == "Welcome to the briefcast recap! It went well."
+
+
+def test_no_project_changes_nothing():
+    raw = {"title": "Plain", "turns": [{"speaker": "Host A", "text": "Hi."}]}
+    assert script.apply_project(dict(raw), None) == raw
+
+
+def test_clean_project():
+    assert script.clean_project(None) is None
+    assert script.clean_project("   ") is None
+    assert script.clean_project(" my\napp\u200b  v2 ") == "my app v2"
+    assert len(script.clean_project("x" * 100)) == script.MAX_PROJECT_CHARS

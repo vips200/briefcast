@@ -420,6 +420,18 @@ def test_old_episodes_without_notes_still_work(client):
     assert client.get(url).content == b"old mp3"
 
 
+def test_project_is_in_the_episode_and_show_notes(client, calls):
+    body = {**BODY, "project": "Rocket & App"}
+    job_id = client.post("/v1/briefings", json=body, headers=AUTH).json()["id"]
+    assert wait_for(client, job_id)["status"] == "done"
+
+    assert json.loads(feed.episode_path(job_id).read_text())["project"] == "Rocket & App"
+    item = channel_of(client).find("item")
+    assert item.findtext("title").startswith("Rocket & App — ")
+    notes = item.findtext("description")
+    assert notes.startswith("<p><strong>Project:</strong> Rocket &amp; App</p>")
+
+
 def test_show_notes_escape_markup_and_skip_non_web_links():
     notes = feed.show_notes_html({
         "summary": "A <b>bold</b> claim & more.",

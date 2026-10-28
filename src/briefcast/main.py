@@ -30,10 +30,11 @@ from typing import Annotated, Literal
 from fastapi import Depends, FastAPI, Header, HTTPException, Response
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, Field, HttpUrl
+from pydantic import BaseModel, Field, HttpUrl, field_validator
 
 from briefcast import __version__, db, feed, jobs
 from briefcast.config import settings
+from briefcast.script import clean_project
 
 # Show our own INFO messages (job started/done/failed) in the server output.
 # We set up only the "briefcast" logger, never the root logger: turning on
@@ -158,6 +159,14 @@ class BriefingRequest(BaseModel):
     minutes: int = Field(default=5, ge=1, le=15)
     focus: str | None = None
     webhook_url: HttpUrl | None = None
+    # The project the briefing is about (the MCP server sends it for Claude
+    # Code briefings). Named in the first sentence, title and show notes.
+    project: str | None = Field(default=None, max_length=200)
+
+    @field_validator("project")
+    @classmethod
+    def _tidy_project(cls, value: str | None) -> str | None:
+        return clean_project(value)  # blank becomes None, long ones are cut to 60
 
 
 @app.get("/health")

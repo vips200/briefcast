@@ -39,12 +39,15 @@ def calls(monkeypatch, tmp_path):
     # Local mode, even if .env points the MCP server at a hosted API.
     monkeypatch.setattr(settings, "remote_api_url", "")
     monkeypatch.setattr(settings, "remote_api_key", "")
+    # As if not started by Claude Code (these tests may run inside it).
+    monkeypatch.setattr(settings, "claude_project_dir", "")
     recorded = {"script": [], "audio": 0}
 
-    def fake_write_script(sources, minutes, mode, focus):
+    def fake_write_script(sources, minutes, mode, focus, project=None):
         recorded["script"].append(
             {"sources": sources, "minutes": minutes, "mode": mode, "focus": focus}
         )
+        recorded["project"] = project
         return FAKE_SCRIPT
 
     def fake_render_audio(script, out_path, on_chunk=None):
@@ -151,6 +154,7 @@ async def test_tools_are_listed_with_descriptions():
             "duration_seconds",
             "mp3_path",
             "feed_url",
+            "project",
         }
     minutes = tools["create_briefing"].input_schema["properties"]["minutes"]
     assert minutes["maximum"] == 15 and minutes["minimum"] == 1
@@ -297,6 +301,7 @@ def remote(monkeypatch, tmp_path):
     monkeypatch.setattr(settings, "output_dir", tmp_path / "output")
     monkeypatch.setattr(settings, "remote_api_url", REMOTE_URL + "/")
     monkeypatch.setattr(settings, "remote_api_key", REMOTE_KEY)
+    monkeypatch.setattr(settings, "claude_project_dir", "")
     monkeypatch.setattr(mcp_server, "REMOTE_POLL_SECONDS", 0)
     state = {"requests": [], "polls": 0, "final": "done", "post_status": 202}
 
@@ -357,6 +362,7 @@ async def test_remote_mode_uses_the_api_and_returns_the_feed_url(remote):
         "mode": "agent_recap",
         "minutes": 3,
         "focus": None,
+        "project": None,
     }
     for request in remote["requests"]:
         assert request.url.host == "briefcast.example.run.app"  # never "elsewhere"
@@ -379,3 +385,66 @@ async def test_remote_http_errors_explain_themselves_without_the_key(remote):
     message = error_text(result)
     assert "HTTP 429" in message and "Rate limit" in message
     assert REMOTE_KEY not in message
+
+
+# --- Project names -----------------------------------------------------------
+
+
+def git(folder: Path, *args: str) -> None:
+    import subprocess
+
+    subprocess.run(["git", "-C", str(folder), *args], check=True, capture_output=True)
+
+
+def test_project_name_comes_from_the_git_remote(tmp_path):
+    folder = tmp_path / "some-checkout"
+    folder.mkdir()
+    git(folder, "init", "-q")
+    git(folder, "remote", "add", "origin", "git@github.com:someone/rocket-app.git")
+    assert mcp_server.project_name_of(folder) == "rocket-app"
+    git(folder, "remote", "set-url", "origin", "https://github.com/someone/moon-base/")
+    assert mcp_server.project_name_of(folder) == "moon-base"
+
+
+def test_project_name_falls_back_to_the_git_folder_then_the_folder(tmp_path):
+    repo = tmp_path / "my-repo"
+    (repo / "src" / "deep").mkdir(parents=True)
+    git(repo, "init", "-q")  # no remote
+    # Claude Code may have been started in a subfolder: name the whole repo.
+    assert mcp_server.project_name_of(repo / "src" / "deep") == "my-repo"
+    plain = tmp_path / "Just A Folder"
+    plain.mkdir()
+    assert mcp_server.project_name_of(plain) == "Just A Folder"
+
+
+def test_detect_project_only_when_started_by_claude_code(monkeypatch, tmp_path):
+    folder = tmp_path / "notes-app"
+    folder.mkdir()
+    monkeypatch.setattr(settings, "claude_project_dir", "")
+    assert mcp_server.detect_project(None) is None
+    assert mcp_server.detect_project("  Explicit\tName  ") == "Explicit Name"
+    monkeypatch.setattr(settings, "claude_project_dir", str(folder))
+    assert mcp_server.detect_project(None) == "notes-app"
+    assert mcp_server.detect_project("Override") == "Override"  # the argument wins
+    assert mcp_server.detect_project("   ") == "notes-app"  # blank = not given
+
+
+@pytest.mark.anyio
+async def test_tools_pass_the_detected_project_to_the_script(calls, monkeypatch, tmp_path):
+    folder = tmp_path / "billing-service"
+    folder.mkdir()
+    monkeypatch.setattr(settings, "claude_project_dir", str(folder))
+    result = await call("recap_agent_run", {"log_text": "did things"})
+    assert calls["project"] == "billing-service"
+    assert result.structured_content["project"] == "billing-service"
+
+    await call("create_briefing", {"inputs": ["x"], "project": "Payments"})
+    assert calls["project"] == "Payments"
+
+
+@pytest.mark.anyio
+async def test_remote_mode_sends_the_project_to_the_api(remote, monkeypatch, tmp_path):
+    monkeypatch.setattr(settings, "claude_project_dir", str(tmp_path / "web-shop"))
+    result = await call("recap_agent_run", {"log_text": "did things"})
+    assert not result.is_error
+    assert remote["body"]["project"] == "web-shop"

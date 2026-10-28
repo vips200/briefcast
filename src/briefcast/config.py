@@ -79,6 +79,11 @@ class Settings(BaseSettings):
     remote_api_url: str = ""
     remote_api_key: str = ""
 
+    # Set by Claude Code (not by you) for the MCP servers it starts: the folder
+    # of the project you're working in. The MCP server names the briefing
+    # after that project. Empty when the MCP server runs anywhere else.
+    claude_project_dir: str = ""
+
     @property
     def api_keys(self) -> list[str]:
         """BRIEFCAST_API_KEYS split into a list, ignoring blanks and spaces."""

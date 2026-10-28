@@ -70,6 +70,12 @@ has two tools:
 Both return the title, a 2-3 sentence summary, the duration, and the absolute
 path of the mp3 (saved in `output/`).
 
+From Claude Code, briefings are named after the project you're working in
+(its GitHub repo name, or else its folder name): the hosts say it in the first
+sentence, the title starts with "project — ", and podcast show notes list it.
+Ask for a different name with the tools' optional `project` argument, e.g.
+"make an audio recap, project name Billing".
+
 To have agent briefings show up in your podcast feed too, point the MCP server
 at your hosted API by adding two lines to `.env`: `REMOTE_API_URL` (your
 service URL) and `REMOTE_API_KEY` (your Briefcast API key). The briefing is

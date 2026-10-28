@@ -186,6 +186,7 @@ def write_episode(
         "id": job["id"],
         "owner": job["owner"],
         "title": script["title"],
+        "project": script.get("project"),  # set for Claude Code briefings, else None
         "summary": summary,
         # A key point that just repeats the summary adds nothing to the notes.
         "key_points": [p for p in key_points_of(script) if p != summary],
@@ -239,13 +240,16 @@ def mp3_path(job_id: str) -> Path:
 
 
 def show_notes_html(episode: dict) -> str:
-    """The episode's show notes as simple HTML: summary, key points, sources.
+    """The episode's show notes as simple HTML: project, summary, key points, sources.
 
     Episodes saved before show notes existed only have a summary; they get
     just that. Every piece of text is HTML-escaped, and links are only ever
     the http(s) URLs we fetched.
     """
-    parts = [f"<p>{html.escape(episode['summary'])}</p>"]
+    parts = []
+    if episode.get("project"):
+        parts.append(f"<p><strong>Project:</strong> {html.escape(episode['project'])}</p>")
+    parts.append(f"<p>{html.escape(episode['summary'])}</p>")
     points = episode.get("key_points") or []
     if points:
         items = "".join(f"<li>{html.escape(p)}</li>" for p in points)

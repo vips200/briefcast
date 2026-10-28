@@ -47,6 +47,7 @@ def job_view(job: dict) -> dict:
         "mode": request["mode"],
         "minutes": request["minutes"],
         "focus": request.get("focus"),
+        "project": request.get("project"),
         "title": job["script"]["title"] if job["script"] else None,
         "script": job["script"],
         "duration_seconds": job["duration_seconds"],
@@ -63,7 +64,11 @@ def generate(request: dict, mp3_path: str) -> dict:
         request["inputs"], allow_files=False, max_total_chars=settings.max_input_chars
     )
     script = write_script(
-        sources, minutes=request["minutes"], mode=request["mode"], focus=request.get("focus")
+        sources,
+        minutes=request["minutes"],
+        mode=request["mode"],
+        focus=request.get("focus"),
+        project=request.get("project"),  # absent in jobs queued before projects existed
     )
     audio = render_audio(script, mp3_path)
     links = [link for s in sources if (link := source_link(s))]

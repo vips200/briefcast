@@ -4,6 +4,7 @@ Gemini is never called: write_script and render_audio are replaced with fakes,
 and the database and output folder live in a temporary directory per test.
 """
 
+import copy
 import time
 from contextlib import closing
 from pathlib import Path
@@ -38,12 +39,14 @@ def calls(monkeypatch, tmp_path):
     monkeypatch.setattr(settings, "output_dir", tmp_path / "output")
     monkeypatch.setattr(settings, "briefcast_api_keys", f"{KEY}, {OTHER_KEY}")
     monkeypatch.setattr(settings, "public_base_url", "http://testserver")
-    counts = {"script": 0, "audio": 0, "sources": None}
+    counts = {"script": 0, "audio": 0, "sources": None, "project": None}
 
-    def fake_write_script(sources, minutes, mode, focus):
+    def fake_write_script(sources, minutes, mode, focus, project=None):
         counts["script"] += 1
         counts["sources"] = sources
-        return FAKE_SCRIPT
+        counts["project"] = project
+        # Like the real one: the project goes into the title and first line.
+        return script.apply_project(copy.deepcopy(FAKE_SCRIPT), project)
 
     def fake_render_audio(script, out_path):
         counts["audio"] += 1
@@ -406,3 +409,27 @@ def test_database_uses_wal_mode(calls):
     db.init()
     with closing(db.connect()) as conn:
         assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+
+
+# --- Project names -----------------------------------------------------------
+
+
+def test_project_goes_to_the_script_and_the_job(client, calls):
+    body = {**BODY, "project": "  Rocket\tApp  "}
+    job_id = client.post("/v1/briefings", json=body, headers=AUTH).json()["id"]
+    job = wait_for(client, job_id)
+    assert calls["project"] == "Rocket App"  # tidied before it's used
+    assert job["project"] == "Rocket App"
+    assert job["title"] == f"Rocket App — {FAKE_SCRIPT['title']}"
+
+
+def test_no_project_means_the_title_is_unchanged(client, calls):
+    job_id = client.post("/v1/briefings", json=BODY, headers=AUTH).json()["id"]
+    job = wait_for(client, job_id)
+    assert calls["project"] is None and job["project"] is None
+    assert job["title"] == FAKE_SCRIPT["title"]
+
+
+def test_overlong_project_is_refused(client):
+    body = {**BODY, "project": "x" * 201}
+    assert client.post("/v1/briefings", json=body, headers=AUTH).status_code == 422

@@ -14,8 +14,14 @@ The main entry point is write_script(). It returns a plain dict like:
 
 source_index is 1-based ("Source 1" is sources[0]) because that's how the
 sources are labelled in the prompt, and how the hosts say them out loud.
+
+With project="..." (set by the MCP server for briefings from Claude Code), the
+hosts name the project in the first sentence, the title starts with
+"<project> — ", and the dict gets a "project" key (used in show notes).
 """
 
+import re
+import unicodedata
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -25,6 +31,9 @@ from briefcast.gemini import REQUEST_TIMEOUT, get_client, with_fallback
 
 # Average speaking pace for conversational audio. Used to size the script.
 WORDS_PER_MINUTE = 150
+
+# Longest project name we keep (longer ones are cut), so titles stay readable.
+MAX_PROJECT_CHARS = 60
 
 
 # --- Output shape ------------------------------------------------------------
@@ -145,7 +154,9 @@ SYSTEM_INSTRUCTIONS = {
 MODES = list(SYSTEM_INSTRUCTIONS)
 
 
-def _build_prompt(sources: list[str], minutes: int, focus: str | None) -> str:
+def _build_prompt(
+    sources: list[str], minutes: int, focus: str | None, project: str | None = None
+) -> str:
     target_words = minutes * WORDS_PER_MINUTE
     length = f"{minutes} minute(s) at {WORDS_PER_MINUTE} words per minute"
     # Models tend to run short, so we state the target firmly.
@@ -155,6 +166,12 @@ def _build_prompt(sources: list[str], minutes: int, focus: str | None) -> str:
     ]
     if focus:
         parts.append(f"Focus especially on: {focus}")
+    if project:
+        parts.append(
+            f'This episode is about the project "{project}". Host A says the project '
+            f'name "{project}" in the very first sentence of the episode. Leave the '
+            "project name out of the title: it is added to the title automatically."
+        )
     for i, source in enumerate(sources, start=1):
         parts.append(f"=== Source {i} ===\n{source.strip()}")
     return "\n\n".join(parts)
@@ -180,6 +197,46 @@ def key_points_of(script: dict) -> list[str]:
     return points[:5]
 
 
+# --- Project name ------------------------------------------------------------
+
+
+def clean_project(raw: str | None) -> str | None:
+    """A tidy project name, or None if there's nothing usable.
+
+    Turns tabs and newlines into spaces, drops other invisible characters,
+    squeezes runs of spaces, and cuts it to MAX_PROJECT_CHARS.
+    """
+    if not raw:
+        return None
+    spaced = " ".join(raw.split())  # any whitespace (tab, newline...) -> one space
+    visible = "".join(c for c in spaced if not unicodedata.category(c).startswith("C"))
+    name = " ".join(visible.split())[:MAX_PROJECT_CHARS].strip()
+    return name or None
+
+
+def apply_project(script: dict, project: str | None) -> dict:
+    """Make sure the script names the project, without trusting Gemini to.
+
+    - The title becomes "<project> — <title>" (unless it already starts so).
+    - If the first sentence doesn't mention the project, a short intro is
+      put in front of it.
+    - script["project"] is set, for the show notes.
+    """
+    if not project:
+        return script
+    prefix = f"{project} — "
+    if not script["title"].startswith(prefix):
+        script["title"] = prefix + script["title"]
+    if script["turns"]:
+        first = script["turns"][0]
+        # The first sentence ends at the first . ! or ? followed by a space.
+        first_sentence = re.split(r"(?<=[.!?])\s", first["text"].strip(), maxsplit=1)[0]
+        if project.lower() not in first_sentence.lower():
+            first["text"] = f"Today we're talking about {project}. {first['text']}"
+    script["project"] = project
+    return script
+
+
 # --- Main function -----------------------------------------------------------
 
 
@@ -188,10 +245,12 @@ def write_script(
     minutes: int = 5,
     mode: str = "two_host",
     focus: str | None = None,
+    project: str | None = None,
 ) -> dict:
     """Ask Gemini for a two-host script based only on `sources`.
 
-    mode is "two_host" or "agent_recap" (see SYSTEM_INSTRUCTIONS).
+    mode is "two_host" or "agent_recap" (see SYSTEM_INSTRUCTIONS). project,
+    if given, is named in the first sentence and the title (apply_project).
     """
     if mode not in SYSTEM_INSTRUCTIONS:
         raise ValueError(f"Unknown mode {mode!r}; choose one of {', '.join(MODES)}.")
@@ -206,7 +265,7 @@ def write_script(
         lambda model: client.interactions.create(
             model=model,
             system_instruction=SYSTEM_INSTRUCTIONS[mode],
-            input=_build_prompt(sources, minutes, focus),
+            input=_build_prompt(sources, minutes, focus, project),
             # Structured output: Gemini must reply with JSON matching our schema.
             response_format={
                 "type": "text",
@@ -225,4 +284,4 @@ def write_script(
     # drop any citation that points at a source that doesn't exist.
     script.citations = [c for c in script.citations if 1 <= c.source_index <= len(sources)]
 
-    return script.model_dump()
+    return apply_project(script.model_dump(), project)

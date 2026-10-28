@@ -21,6 +21,12 @@ your private podcast feed. We wait for it, save a copy of the mp3 here, and
 the result includes feed_url. Without them, everything runs on this machine
 and feed_url is null.
 
+Project names: Claude Code tells the MCP servers it starts which project
+folder you're in (the CLAUDE_PROJECT_DIR environment variable). We name the
+briefing after that project: the git remote's repo name, else the git
+folder's name, else the folder's name. A tool's `project` argument overrides
+it. The hosts then say the name first, and the title starts with it.
+
 Built on the official MCP Python SDK. In mcp 2.x the class called "FastMCP"
 in older docs is named MCPServer.
 """
@@ -28,9 +34,11 @@ in older docs is named MCPServer.
 import asyncio
 import json
 import logging
+import subprocess
 import time
 import uuid
 from datetime import datetime
+from pathlib import Path
 from typing import Annotated, Literal
 
 import httpx
@@ -42,7 +50,7 @@ from pydantic import BaseModel, Field
 from briefcast.audio import render_audio
 from briefcast.config import settings
 from briefcast.gemini import QuotaExceeded, TimeLimitExceeded, run_with_time_limit
-from briefcast.script import summary_of, write_script
+from briefcast.script import clean_project, summary_of, write_script
 from briefcast.sources import load_sources
 
 log = logging.getLogger("briefcast.mcp")
@@ -69,12 +77,58 @@ class BriefingResult(BaseModel):
     summary: str = Field(description="2-3 plain-text sentences on what the episode covers.")
     duration_seconds: float = Field(description="Length of the audio in seconds.")
     mp3_path: str = Field(description="Absolute path of the finished mp3 on this machine.")
+    project: str | None = Field(
+        default=None, description="The project the briefing is named after, if any."
+    )
     feed_url: str | None = Field(
         default=None,
         description="The user's private podcast feed URL, where this episode also appears. "
         "Only set when this server is connected to the hosted Briefcast API. It's a "
         "secret: show it only to the user.",
     )
+
+
+# --- Project name ------------------------------------------------------------
+
+
+def _git(folder: Path, *args: str) -> str | None:
+    """Output of a git command run in folder, or None if it fails."""
+    try:
+        done = subprocess.run(
+            ["git", "-C", str(folder), *args],
+            check=False,  # a failure (e.g. "not a git repo") is an answer, not an error
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None  # git isn't installed, or it hung
+    return done.stdout.strip() if done.returncode == 0 and done.stdout.strip() else None
+
+
+def project_name_of(folder: Path) -> str | None:
+    """The project's name: git remote repo name, else git folder name, else folder name.
+
+    The remote name wins because a clone can sit in a folder with any name
+    (e.g. "app-2"). URLs look like https://github.com/me/repo.git or
+    git@github.com:me/repo.git; either way the name is the last part.
+    """
+    remote = _git(folder, "remote", "get-url", "origin")
+    if remote:
+        name = remote.rstrip("/").removesuffix(".git").replace(":", "/").rsplit("/", 1)[-1]
+        if name:
+            return clean_project(name)
+    top = _git(folder, "rev-parse", "--show-toplevel")
+    return clean_project(Path(top or folder).name)
+
+
+def detect_project(explicit: str | None) -> str | None:
+    """The project to name the briefing after: the tool argument, else Claude Code's folder."""
+    if explicit and (name := clean_project(explicit)):
+        return name
+    if settings.claude_project_dir:
+        return project_name_of(Path(settings.claude_project_dir))
+    return None  # not started by Claude Code: no project
 
 
 # --- The pipeline ------------------------------------------------------------
@@ -87,7 +141,9 @@ def _output_path(mode: str):
     return (settings.output_dir / f"{name}.mp3").resolve()
 
 
-def _generate(inputs: list[str], mode: str, minutes: int, focus: str | None, report) -> dict:
+def _generate(
+    inputs: list[str], mode: str, minutes: int, focus: str | None, project: str | None, report
+) -> dict:
     """Sources -> script -> mp3, calling report(message, progress, total) along the way.
 
     This runs in a worker thread (see _run), not on the server's event loop.
@@ -98,7 +154,7 @@ def _generate(inputs: list[str], mode: str, minutes: int, focus: str | None, rep
     sources = load_sources(inputs, allow_files=False)
 
     report(f"Writing the script from {len(sources)} source(s)...", 1, None)
-    script = write_script(sources, minutes=minutes, mode=mode, focus=focus)
+    script = write_script(sources, minutes=minutes, mode=mode, focus=focus, project=project)
 
     mp3_path = _output_path(mode)
     total = {}  # filled in once we know how many audio chunks there are
@@ -123,6 +179,7 @@ def _generate(inputs: list[str], mode: str, minutes: int, focus: str | None, rep
         summary=summary_of(script),
         duration_seconds=audio["duration_seconds"],
         mp3_path=str(mp3_path),
+        project=project,
     ).model_dump()
 
 
@@ -148,7 +205,9 @@ def _api_json(response: httpx.Response) -> dict:
     return response.json()
 
 
-def _generate_remote(inputs: list[str], mode: str, minutes: int, focus: str | None, report) -> dict:
+def _generate_remote(
+    inputs: list[str], mode: str, minutes: int, focus: str | None, project: str | None, report
+) -> dict:
     """Same result as _generate, but the hosted API makes the briefing."""
     report("Sending the briefing to the Briefcast API...", 0, None)
     api = httpx.Client(
@@ -158,7 +217,13 @@ def _generate_remote(inputs: list[str], mode: str, minutes: int, focus: str | No
         transport=_remote_transport,
     )
     with api:
-        body = {"inputs": inputs, "mode": mode, "minutes": minutes, "focus": focus}
+        body = {
+            "inputs": inputs,
+            "mode": mode,
+            "minutes": minutes,
+            "focus": focus,
+            "project": project,
+        }
         job = _api_json(api.post("/v1/briefings", json=body))
         started, step = time.monotonic(), 0
         while job["status"] not in ("done", "failed"):
@@ -190,6 +255,7 @@ def _generate_remote(inputs: list[str], mode: str, minutes: int, focus: str | No
         duration_seconds=job["duration_seconds"],
         mp3_path=str(mp3_path),
         feed_url=feed,
+        project=project,
     ).model_dump()
 
 
@@ -238,7 +304,9 @@ def _friendly_error(e: BaseException) -> str:
     return _redact(message)
 
 
-async def _run(inputs: list[str], mode: str, minutes: int, focus: str | None, ctx: Context) -> dict:
+async def _run(
+    inputs: list[str], mode: str, minutes: int, focus: str | None, project: str | None, ctx: Context
+) -> dict:
     """Run the pipeline in a thread, forwarding progress to the MCP client."""
     loop = asyncio.get_running_loop()
 
@@ -269,6 +337,7 @@ async def _run(inputs: list[str], mode: str, minutes: int, focus: str | None, ct
             mode,
             minutes,
             focus,
+            detect_project(project),
             report,
         )
     except Exception as e:  # noqa: BLE001 - every failure becomes a friendly tool error
@@ -286,6 +355,13 @@ Minutes = Annotated[
 Focus = Annotated[
     str | None,
     Field(description="Optional angle to emphasise, e.g. 'costs' or 'what still needs fixing'."),
+]
+Project = Annotated[
+    str | None,
+    Field(
+        description="Optional project name the hosts say first and the title starts with. "
+        "Leave it out to use the current Claude Code project (its git repo or folder name)."
+    ),
 ]
 
 
@@ -320,10 +396,11 @@ async def create_briefing(
     ] = "agent_recap",
     minutes: Minutes = 3,
     focus: Focus = None,
+    project: Project = None,
 ) -> BriefingResult:
     if not any(i.strip() for i in inputs):
         raise ToolError("All inputs are empty. Pass some text or an http(s) URL.")
-    return await _run(inputs, mode, minutes, focus, ctx)
+    return await _run(inputs, mode, minutes, focus, project, ctx)
 
 
 @mcp.tool(
@@ -347,10 +424,11 @@ async def recap_agent_run(
     ],
     ctx: Context,
     focus: Focus = None,
+    project: Project = None,
 ) -> BriefingResult:
     if not log_text.strip():
         raise ToolError("log_text is empty. Pass the run log or an account of what was done.")
-    return await _run([log_text], "agent_recap", 3, focus, ctx)
+    return await _run([log_text], "agent_recap", 3, focus, project, ctx)
 
 
 def main() -> None:
