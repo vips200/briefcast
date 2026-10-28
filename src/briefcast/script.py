@@ -93,8 +93,8 @@ Cover, in roughly this order:
 3. What worked, with evidence from the log (tests passing, files created).
 4. What failed or was skipped, and why, if the log says.
 5. What needs the listener's attention: decisions, approvals, credentials,
-   risky changes, anything left unfinished. End on this, and make it clear
-   enough that someone could act on it after one listen.
+   risky changes, anything left unfinished. Make this the last topic before
+   the sign-off, clear enough that someone could act on it after one listen.
 
 Translate, don't recite:
 - Never read code, shell commands, stack traces, file paths, hashes, or raw
@@ -123,6 +123,12 @@ Accuracy rules (most important):
 
 Write for the ear: plain spoken language, no markdown, no bullet points,
 no stage directions, no sound effects.
+
+End every episode with a short, natural sign-off in the last two turns:
+- Second-to-last turn: one host gives a one-sentence takeaway.
+- Last turn: the other host says a brief goodbye, e.g. "That's your Briefcast."
+- The two sign-off turns together stay under 25 words.
+- The sign-off adds no new facts; it only sums up what was already said.
 """
 
 SYSTEM_INSTRUCTIONS = {

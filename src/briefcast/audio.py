@@ -5,7 +5,7 @@ The main entry point is render_audio(script, out_path). Steps:
 1. Split the script's turns into chunks small enough for one TTS request.
 2. Send each chunk to Gemini multi-speaker TTS, which returns WAV audio.
 3. Join the WAV chunks into one file.
-4. Run ffmpeg to trim silence, normalize loudness, and encode to mp3.
+4. Run ffmpeg to trim silence, normalize loudness, pad the end, and encode to mp3.
 """
 
 import base64
@@ -34,7 +34,10 @@ LOUDNORM = "loudnorm=I=-16:TP=-1.5:LRA=11"
 # abruptly. ffmpeg can only trim the start reliably, so to trim the end we
 # reverse the audio, trim its "start", and reverse it back.
 TRIM = "silenceremove=start_periods=1:start_threshold=-50dB:start_silence=0.15"
-FILTERS = f"{TRIM},areverse,{TRIM},areverse,{LOUDNORM}"
+# Add 0.6s of silence at the very end so the goodbye doesn't feel cut off.
+# It goes after loudnorm so the pad stays pure digital silence.
+END_PAD = "apad=pad_dur=0.6"
+FILTERS = f"{TRIM},areverse,{TRIM},areverse,{LOUDNORM},{END_PAD}"
 
 
 # --- Chunking ----------------------------------------------------------------
@@ -126,7 +129,7 @@ def require_ffmpeg() -> None:
 
 
 def finalize_mp3(wav_path: Path, mp3_path: Path) -> None:
-    """Trim silence, normalize loudness, and encode to mp3 with ffmpeg."""
+    """Trim silence, normalize loudness, pad the end, and encode to mp3 with ffmpeg."""
     require_ffmpeg()
     subprocess.run(
         [

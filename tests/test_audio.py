@@ -5,6 +5,7 @@ import io
 import math
 import shutil
 import struct
+import subprocess
 import wave
 
 import pytest
@@ -98,8 +99,26 @@ def test_finalize_mp3_trims_silence(tmp_path):
 
     audio.finalize_mp3(wav, mp3)
 
-    # 1s of tone plus up to 0.15s kept at each end (mp3 encoding adds a little).
-    assert 0.9 < audio.get_duration(mp3) < 1.6
+    # 1s of tone, up to 0.15s kept at each end, plus the 0.6s end pad
+    # (mp3 encoding adds a little).
+    assert 1.5 < audio.get_duration(mp3) < 2.2
+
+
+@needs_ffmpeg
+def test_finalize_mp3_pads_silence_at_the_end(tmp_path):
+    wav = tmp_path / "in.wav"
+    wav.write_bytes(make_wav(seconds_tone=1.0))  # tone right up to the last sample
+    mp3 = tmp_path / "out.mp3"
+    audio.finalize_mp3(wav, mp3)
+
+    # Decode the last 0.5s back to raw samples: it should be (near) silent.
+    tail = subprocess.run(
+        ["ffmpeg", "-loglevel", "error", "-sseof", "-0.5", "-i", str(mp3),
+         "-f", "s16le", "-ac", "1", "-"],
+        check=True, capture_output=True,
+    ).stdout  # fmt: skip
+    samples = struct.unpack(f"<{len(tail) // 2}h", tail)
+    assert samples and max(abs(x) for x in samples) < 50
 
 
 @needs_ffmpeg
@@ -118,7 +137,7 @@ def test_render_audio_joins_chunks_without_calling_gemini(tmp_path, monkeypatch)
 
     assert len(calls) == 3  # each 40-word turn exceeds the 50-word chunk with its neighbour
     assert result["path"].endswith("out.mp3")
-    assert 2.5 < result["duration_seconds"] < 3.5
+    assert 3.1 < result["duration_seconds"] < 4.1  # 3s of tone + 0.6s end pad
 
 
 def test_render_audio_rejects_empty_script():

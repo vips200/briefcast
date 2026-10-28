@@ -49,6 +49,16 @@ def test_agent_recap_prompt_covers_what_the_listener_needs():
 
 
 @pytest.mark.parametrize("mode", ["two_host", "agent_recap"])
+def test_every_mode_asks_for_a_short_sign_off(mode):
+    instruction = SYSTEM_INSTRUCTIONS[mode]
+    assert "sign-off in the last two turns" in instruction
+    assert "one-sentence takeaway" in instruction
+    assert "That's your Briefcast." in instruction
+    assert "under 25 words" in instruction
+    assert "adds no new facts" in instruction
+
+
+@pytest.mark.parametrize("mode", ["two_host", "agent_recap"])
 def test_mode_picks_its_system_instruction(fake_gemini, mode):
     write_script(["a log"], minutes=1, mode=mode)
     assert fake_gemini[0]["system_instruction"] == SYSTEM_INSTRUCTIONS[mode]

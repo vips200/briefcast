@@ -87,6 +87,9 @@ Every Gemini call goes through these helpers. **Don't call the SDK without them.
 - Host A is curious and energetic; Host B is skeptical and detail-oriented. They
   disagree and interrupt each other (an interrupted turn ends with `--`).
 - Target length is 150 spoken words per minute.
+- Every episode ends with a sign-off in the last two turns: one host gives a
+  one-sentence takeaway, the other a brief goodbye ("That's your Briefcast.").
+  Under 25 words together, no new facts. The rule is in `SHARED_RULES`.
 - Modes (`script.MODES`): `two_host` (general briefing) and `agent_recap`.
   Each mode has its own intro (who the hosts are, what to cover), and both
   share `SHARED_RULES` (conversation style, accuracy, citations, write for the ear).
@@ -184,6 +187,8 @@ the official `mcp` SDK. In mcp 2.x, FastMCP is called `MCPServer`
 - ffmpeg: trim leading/trailing silence below -50 dB (keeping 0.15s), apply
   `loudnorm` at -16 LUFS, then encode a 44.1 kHz mono VBR mp3. One-pass loudnorm
   lands close to the target, not exactly on it (measured -16.8 LUFS).
+- After loudnorm, `apad` adds 0.6s of silence at the end (`END_PAD`) so the
+  goodbye doesn't feel cut off.
 - TTS speaks a bit faster than 150 wpm: a 3-minute script (~430 words) came
   out at about 2:30.
 - `briefcast audio` writes `output/<input-name>-<timestamp>.mp3`, plus a `.json`
