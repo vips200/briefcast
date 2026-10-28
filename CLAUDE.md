@@ -81,6 +81,7 @@ Every Gemini call goes through these helpers. **Don't call the SDK without them.
 ```json
 {"title": "...",
  "summary": "2-3 sentences on what the episode covers",
+ "key_points": ["3-5 one-sentence takeaways, for show notes"],
  "turns": [{"speaker": "Host A", "text": "..."}],
  "citations": [{"claim": "...", "source_index": 1}]}
 ```
@@ -141,19 +142,35 @@ while editing code; it's off by default because a reload marks running jobs fail
 
 ## Podcast feed (Stage 7, `feed.py`)
 
-- `GET /v1/feed` (bearer) returns `{feed_url}`; `POST /v1/feed/rotate`
-  returns a new one and the old URL starts giving 404.
+- `GET /v1/feed` (bearer) returns `{feed_url, setup_url, title}`;
+  `PATCH /v1/feed {"title"}` renames the feed (control/invisible chars
+  dropped, spaces squeezed, 1-60 chars, else 422; default "My Briefcast");
+  `GET /v1/feed/setup` returns `{setup_url}`; `POST /v1/feed/rotate`
+  returns a new URL and the old one starts giving 404.
+- `GET|HEAD /feed/{token}/setup`: phone page with an "Add to Apple Podcasts"
+  button (`podcast://host/path`, https feeds only) and a copy-link button.
+  Same 404 and rate limit as the feed; sent with no-store, no-referrer,
+  noindex and a strict CSP, since its URL holds the token.
 - Feed token = HMAC-SHA256(API key, `briefcast-feed:<generation>`), base64url,
-  43 chars. It can't be reversed into the API key. `generation` (rotations so
-  far) is stored in `output/feeds/<owner>.json` (absent = 0), so tokens survive
-  restarts. Lookups try every configured key with `compare_digest`.
+  43 chars. It can't be reversed into the API key. Per-key settings live in
+  `output/feeds/<owner>.json`: `generation` (rotations so far, absent = 0)
+  and `title`, so both survive restarts. Lookups try every configured key
+  with `compare_digest`.
+- Channel: `itunes:author` "Briefcast", and `itunes:owner` (name Briefcast,
+  email `CONTACT_EMAIL`, which the fetch User-Agent also uses).
 - `GET|HEAD /feed/{token}.xml`: RSS 2.0 + iTunes tags, newest 100 episodes,
   `itunes:block` Yes. `GET|HEAD /feed/{token}/{job_id}.mp3` needs no header;
   Starlette's FileResponse does Range (206). Job ids must be 32 hex chars and
   belong to the token's owner. `/static/cover.png` (1400x1400) is public;
   regenerate it with `uv run --with pillow python scripts/make_cover.py`.
 - When a job finishes, `jobs.py` writes `output/<job id>.episode.json` (id,
-  owner, title, summary, duration_seconds, created_at, size). The feed is
+  owner, title, summary, key_points, sources [{url, title}], duration_seconds,
+  created_at, size). Show notes (`feed.show_notes_html`: summary, key points,
+  linked sources, all HTML-escaped) go in `<description>` and
+  `<content:encoded>`. Key points come from the script's own `key_points`
+  (same Gemini call), else its citation claims (`script.key_points_of`).
+  Source links come from the "Web page:" header (`sources.source_link`).
+  Episodes saved before show notes existed just show their summary. The feed is
   built only from these files (cached in memory once read), never SQLite,
   so it survives Cloud Run restarts. They store the owner (sha256 of the
   API key), not a feed-token hash, so rotating keeps the episodes.
@@ -176,7 +193,8 @@ the official `mcp` SDK. In mcp 2.x, FastMCP is called `MCPServer`
   `{title, summary, duration_seconds, mp3_path}` (absolute path in `output/`,
   with the script JSON next to it).
 - `summary` comes from the script itself (`Script.summary`, written by Gemini in
-  the same call). If it's empty, the first citation claims are used instead.
+  the same call). If it's empty, the first citation claims are used instead
+  (`script.summary_of`).
 - Same rules as the API: `allow_files=False`, minutes 1-15 (in the tool schema),
   same `run_with_time_limit` cap and model fallback.
 - Progress: `render_audio(..., on_chunk=...)` feeds `ctx.report_progress`

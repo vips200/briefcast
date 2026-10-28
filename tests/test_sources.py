@@ -94,7 +94,7 @@ def test_real_fetch_sends_honest_user_agent_and_timeout(monkeypatch):
     # doesn't pretend to be a browser.
     agent = seen["headers"]["User-Agent"]
     assert agent.startswith("Briefcast/")
-    assert "contact: " in agent and "@" in agent
+    assert f"contact: {sources.settings.contact_email}" in agent
     assert "Mozilla" not in agent
     assert seen["timeout"] == sources.FETCH_TIMEOUT
     assert seen["follow_redirects"] is True
@@ -191,3 +191,26 @@ def test_total_size_limit_applies_after_fetching(monkeypatch):
     assert len(sources.load_sources(urls, max_total_chars=100_000)) == 2
     with pytest.raises(ValueError, match="the limit is 50,000"):
         sources.load_sources(urls, max_total_chars=50_000)
+
+
+@pytest.mark.parametrize(
+    "source, link",
+    [
+        ("Web page: Tiny Robots (https://a.example.com/x)\n\ntext", {"url": "https://a.example.com/x", "title": "Tiny Robots"}),
+        ("Web page: A (B) C (https://a.example.com/y)\n\ntext", {"url": "https://a.example.com/y", "title": "A (B) C"}),
+        ("Web page: https://a.example.com/z\n\ntext", {"url": "https://a.example.com/z", "title": None}),
+        ("Just some pasted notes.", None),
+        ("Web page: not a link", None),
+    ],
+)  # fmt: skip
+def test_source_link_reads_the_web_page_header(source, link):
+    assert sources.source_link(source) == link
+
+
+def test_fetched_pages_round_trip_through_source_link(monkeypatch):
+    monkeypatch.setattr(sources, "_http_get", fake_get(ARTICLE_HTML))
+    [text] = sources.load_sources(["https://news.example.com/robots"])
+    assert sources.source_link(text) == {
+        "url": "https://news.example.com/robots",
+        "title": "Tiny Robots Learn to Swim",
+    }

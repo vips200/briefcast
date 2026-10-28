@@ -56,6 +56,11 @@ class Settings(BaseSettings):
     # URL, e.g. https://briefcast-abc123-uc.a.run.app
     public_base_url: str = "http://127.0.0.1:8000"
 
+    # Who runs this Briefcast. Sent in the User-Agent when fetching web pages
+    # (Wikipedia's policy asks bots for a contact) and listed as the podcast
+    # feed's itunes:owner.
+    contact_email: str = "chrisofmel@gmail.com"
+
     # Abuse limits for the API (the CLI and MCP server run locally and skip them).
     # Most characters one briefing may use: checked on the request's inputs,
     # and again after URLs are fetched (each page can add up to 40,000).

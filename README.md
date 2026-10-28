@@ -20,13 +20,17 @@ Every briefing you make through the hosted API (see [DEPLOY.md](DEPLOY.md))
 also lands in your own private podcast feed, so it shows up on your phone
 like any other show.
 
-1. Get your feed URL (it's tied to your API key):
+1. Get your feed links (they're tied to your API key):
 
    ```bash
    curl -H "Authorization: Bearer $KEY" https://YOUR-SERVICE.run.app/v1/feed
    ```
 
-2. Add it to your app as a show "by URL":
+   This returns `feed_url` and `setup_url`. The easiest way: open
+   **`setup_url` on your iPhone** and tap **Add to Apple Podcasts**. The page
+   also has a button that copies the feed link for other apps.
+
+2. Or add `feed_url` to your app yourself as a show "by URL":
    - **Apple Podcasts** (iPhone): *Library* tab → *•••* (top right) → *Follow a Show by URL...*
    - **Overcast**: *+* (top right) → *Add URL*
    - **Pocket Casts**: *Search* → paste the URL into the search box
@@ -44,6 +48,17 @@ curl -X POST -H "Authorization: Bearer $KEY" https://YOUR-SERVICE.run.app/v1/fee
 ```
 
 Then add the new URL to your app and remove the old show.
+
+To give the feed your own name (up to 60 characters; the default is
+"My Briefcast"):
+
+```bash
+curl -X PATCH -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{"title": "My Morning Briefing"}' https://YOUR-SERVICE.run.app/v1/feed
+```
+
+Each episode's show notes include its summary, 3-5 key points, and links to
+the web pages it was made from.
 
 
 Briefcast includes an MCP server, so an AI agent can make briefings itself. It

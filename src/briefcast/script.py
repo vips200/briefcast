@@ -47,7 +47,7 @@ class Script(BaseModel):
     # Listing summary as required puts it in the schema Gemini must follow,
     # while the default still lets older saved scripts (without one) load.
     model_config = ConfigDict(
-        json_schema_extra={"required": ["title", "summary", "turns", "citations"]}
+        json_schema_extra={"required": ["title", "summary", "key_points", "turns", "citations"]}
     )
 
     title: str = Field(description="A short, catchy episode title.")
@@ -55,6 +55,13 @@ class Script(BaseModel):
         default="",
         description="2-3 plain-text sentences saying what the episode covers, "
         "for someone deciding whether to listen.",
+    )
+    # For the podcast show notes. Written in the same call as the script, so
+    # show notes never cost an extra Gemini request.
+    key_points: list[str] = Field(
+        default=[],
+        description="3-5 short plain-text takeaways from the episode, each one sentence, "
+        "using only facts from the sources.",
     )
     turns: list[Turn]
     citations: list[Citation]
@@ -159,6 +166,18 @@ def summary_of(script: dict) -> str:
         return script["summary"].strip()
     claims = [c["claim"] for c in script.get("citations", [])[:2]]
     return " ".join(claims) or script["title"]
+
+
+def key_points_of(script: dict) -> list[str]:
+    """3-5 key points for show notes: the script's own, or else its first claims.
+
+    Older scripts (and ones where Gemini left the list empty) fall back to the
+    citation claims, which are facts the hosts actually said.
+    """
+    points = [p.strip() for p in script.get("key_points") or [] if p.strip()]
+    if len(points) < 3:
+        points = list(dict.fromkeys(c["claim"].strip() for c in script.get("citations", [])))
+    return points[:5]
 
 
 # --- Main function -----------------------------------------------------------

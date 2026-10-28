@@ -20,8 +20,8 @@ from briefcast import db, feed, safe_http
 from briefcast.audio import render_audio
 from briefcast.config import settings
 from briefcast.gemini import run_with_time_limit
-from briefcast.script import summary_of, write_script
-from briefcast.sources import load_sources
+from briefcast.script import write_script
+from briefcast.sources import load_sources, source_link
 
 log = logging.getLogger("briefcast.jobs")
 
@@ -66,7 +66,8 @@ def generate(request: dict, mp3_path: str) -> dict:
         sources, minutes=request["minutes"], mode=request["mode"], focus=request.get("focus")
     )
     audio = render_audio(script, mp3_path)
-    return {"script": script, "duration_seconds": audio["duration_seconds"]}
+    links = [link for s in sources if (link := source_link(s))]
+    return {"script": script, "duration_seconds": audio["duration_seconds"], "links": links}
 
 
 def run_job(job_id: str) -> None:
@@ -103,11 +104,7 @@ def run_job(job_id: str) -> None:
             # The podcast feed is built from this file, not from SQLite, so
             # the episode survives a restart (see feed.py).
             feed.write_episode(
-                job,
-                result["script"]["title"],
-                summary_of(result["script"]),
-                result["duration_seconds"],
-                mp3_path,
+                job, result["script"], result["duration_seconds"], mp3_path, result["links"]
             )
         except OSError as e:
             # The briefing itself worked; it just won't appear in the feed.

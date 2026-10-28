@@ -4,10 +4,13 @@ Endpoints:
     POST /v1/briefings          queue a new briefing (202, returns its id)
     GET  /v1/briefings/{id}     status, script, and audio_url when done
     GET  /files/{id}.mp3        the finished audio
-    GET  /v1/feed               your private podcast feed URL
+    GET  /v1/feed               your private podcast feed URL, setup page and title
+    PATCH /v1/feed              change the feed's title
+    GET  /v1/feed/setup         the URL of the phone setup page
     POST /v1/feed/rotate        replace that URL (the old one stops working)
     GET  /feed/{token}.xml      the podcast feed itself (secret URL, no header)
     GET  /feed/{token}/{id}.mp3 an episode's audio (secret URL, no header)
+    GET  /feed/{token}/setup    phone page with an "Add to Apple Podcasts" button
     GET  /static/cover.png      the podcast cover art
     GET  /health                no auth, for checking the server is up
 
@@ -25,7 +28,7 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Response
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field, HttpUrl
 
@@ -218,10 +221,40 @@ def get_audio(job_id: str, owner: Owner) -> FileResponse:
 # --- Podcast feed (Stage 7) --------------------------------------------------
 
 
+def _feed_info(api_key: str) -> dict:
+    return {
+        "feed_url": feed.feed_url(api_key),
+        "setup_url": feed.setup_url(api_key),
+        "title": feed.feed_title(db.owner_id(api_key)),
+    }
+
+
 @app.get("/v1/feed")
 def get_feed_url(api_key: ApiKey) -> dict:
-    """Your private feed URL. Paste it into a podcast app; keep it secret."""
-    return {"feed_url": feed.feed_url(api_key)}
+    """Your private feed URL (paste it into a podcast app; keep it secret),
+    the phone setup page that adds it in one tap, and the feed's title."""
+    return _feed_info(api_key)
+
+
+class FeedUpdate(BaseModel):
+    # A generous raw limit; feed.clean_title enforces the real 60-character one.
+    title: str = Field(max_length=500, description="The feed's name in podcast apps.")
+
+
+@app.patch("/v1/feed")
+def update_feed(body: FeedUpdate, api_key: ApiKey) -> dict:
+    """Rename your feed. Podcast apps pick up the new name on their next refresh."""
+    try:
+        feed.set_title(api_key, body.title)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e)) from None
+    return _feed_info(api_key)
+
+
+@app.get("/v1/feed/setup")
+def get_setup_url(api_key: ApiKey) -> dict:
+    """The setup page's URL. Open it on your phone: it has no other secret."""
+    return {"setup_url": feed.setup_url(api_key)}
 
 
 @app.post("/v1/feed/rotate")
@@ -262,6 +295,23 @@ def get_feed_audio(feed_token: str, job_id: str) -> FileResponse:
     # FileResponse handles Range requests (206 Partial Content), which podcast
     # apps use to stream and to resume downloads.
     return FileResponse(feed.mp3_path(job_id), media_type="audio/mpeg")
+
+
+@app.api_route("/feed/{feed_token}/setup", methods=["GET", "HEAD"], response_class=HTMLResponse)
+def get_setup_page(feed_token: str) -> HTMLResponse:
+    owner = _feed_owner(feed_token)  # same 404 and rate limit as the feed
+    return HTMLResponse(
+        feed.setup_page(owner, feed_token),
+        headers={
+            # The page's URL holds the token: don't cache it, index it, or
+            # leak it to other sites in a Referer header.
+            "Cache-Control": "no-store",
+            "Referrer-Policy": "no-referrer",
+            "X-Robots-Tag": "noindex, nofollow",
+            "Content-Security-Policy": "default-src 'none'; img-src 'self'; "
+            "style-src 'unsafe-inline'; script-src 'unsafe-inline'",
+        },
+    )
 
 
 @app.api_route("/static/cover.png", methods=["GET", "HEAD"], response_class=FileResponse)

@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from briefcast import script
-from briefcast.script import SYSTEM_INSTRUCTIONS, _build_prompt, write_script
+from briefcast.script import SYSTEM_INSTRUCTIONS, Script, _build_prompt, key_points_of, write_script
 
 FAKE_REPLY = {
     "title": "Test",
@@ -77,3 +77,24 @@ def test_rejects_unknown_mode():
 def test_rejects_empty_sources():
     with pytest.raises(ValueError):
         write_script(["   "])
+
+
+def test_schema_asks_gemini_for_key_points():
+    schema = Script.model_json_schema()
+    assert "key_points" in schema["required"]
+    assert "3-5" in schema["properties"]["key_points"]["description"]
+
+
+def test_key_points_prefer_the_scripts_own_then_fall_back_to_claims():
+    claims = [{"claim": f"Claim {i}", "source_index": 1} for i in range(7)]
+    own = {
+        "key_points": [" One. ", "Two.", "Three.", "", "Four.", "Five.", "Six."],
+        "citations": claims,
+    }
+    assert key_points_of(own) == ["One.", "Two.", "Three.", "Four.", "Five."]  # at most 5
+    old_script = {"citations": claims + [{"claim": "Claim 0", "source_index": 1}]}
+    assert key_points_of(old_script) == ["Claim 0", "Claim 1", "Claim 2", "Claim 3", "Claim 4"]
+    assert key_points_of({"key_points": ["Only one."], "citations": claims[:2]}) == [
+        "Claim 0",
+        "Claim 1",
+    ]

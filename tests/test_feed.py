@@ -18,11 +18,12 @@ import pytest
 from fastapi.testclient import TestClient
 from test_api import AUTH, BODY, KEY, OTHER_KEY, calls, client, wait_for  # noqa: F401
 
-from briefcast import db, feed
+from briefcast import db, feed, jobs, sources
 from briefcast.config import settings
 from briefcast.main import _HideFeedTokens, app
 
 ITUNES = "{http://www.itunes.com/dtds/podcast-1.0.dtd}"
+CONTENT = "{http://purl.org/rss/1.0/modules/content/}"
 OTHER_AUTH = {"Authorization": f"Bearer {OTHER_KEY}"}
 
 
@@ -80,7 +81,7 @@ def test_feed_is_valid_rss_with_itunes_tags(client):
     rss = parse(client.get(path))
     assert rss.tag == "rss" and rss.get("version") == "2.0"
     channel = rss.find("channel")
-    assert channel.findtext("title") == f"Briefcast for {db.owner_id(KEY)[:8]}"
+    assert channel.findtext("title") == "My Briefcast"  # until PATCH /v1/feed renames it
     assert channel.findtext("description")
     assert channel.findtext(f"{ITUNES}author") == "Briefcast"
     assert channel.findtext(f"{ITUNES}explicit") == "false"
@@ -90,7 +91,9 @@ def test_feed_is_valid_rss_with_itunes_tags(client):
     [item] = channel.findall("item")
     assert item.findtext("title") == "Heat Pumps in a Minute"
     # FAKE_SCRIPT has no summary, so it falls back to the first citation.
-    assert item.findtext("description") == "Heat pumps move heat."
+    assert item.findtext(f"{ITUNES}summary") == "Heat pumps move heat."
+    assert item.findtext("description").startswith("<p>Heat pumps move heat.</p>")
+    assert item.findtext(f"{CONTENT}encoded") == item.findtext("description")
     assert parsedate_to_datetime(item.findtext("pubDate")).tzinfo is not None
     assert item.findtext("guid") == job_id
     assert item.find("guid").get("isPermaLink") == "false"
@@ -133,8 +136,6 @@ def test_other_users_episodes_are_never_included(client):
 
 
 def test_failed_jobs_are_not_episodes(client, monkeypatch):
-    from briefcast import jobs
-
     def broken(*args, **kwargs):
         raise RuntimeError("TTS exploded")
 
@@ -286,3 +287,196 @@ def test_access_log_hides_feed_tokens():
     message = record.getMessage()
     assert "SECRETTOKEN123" not in message
     assert "/feed/[token]/abc.mp3" in message
+
+
+# --- Feed title and owner ----------------------------------------------------
+
+
+def channel_of(client) -> ET.Element:
+    return parse(client.get(feed_path(client))).find("channel")
+
+
+def test_feed_title_defaults_and_can_be_renamed(client):
+    assert client.get("/v1/feed", headers=AUTH).json()["title"] == "My Briefcast"
+
+    r = client.patch("/v1/feed", json={"title": "Chris's Briefcast"}, headers=AUTH)
+    assert r.status_code == 200
+    assert r.json()["title"] == "Chris's Briefcast"
+    assert r.json()["feed_url"].endswith(".xml")  # same URL as before
+    channel = channel_of(client)
+    assert channel.findtext("title") == "Chris's Briefcast"
+    assert channel.findtext("image/title") == "Chris's Briefcast"
+    # Each key has its own title.
+    assert client.get("/v1/feed", headers=OTHER_AUTH).json()["title"] == "My Briefcast"
+
+
+def test_feed_title_is_cleaned_and_limited(client):
+    def patch(title):
+        return client.patch("/v1/feed", json={"title": title}, headers=AUTH)
+
+    assert patch("  Chris's\t\n  Briefcast \u200b\x07 ").json()["title"] == "Chris's Briefcast"
+    assert patch("x" * 60).status_code == 200
+    assert patch("x" * 61).status_code == 422
+    assert patch("   \n ").status_code == 422
+    assert patch("\x00\x1b").status_code == 422
+    assert client.patch("/v1/feed", json={"title": "x"}).status_code == 401
+
+
+def test_feed_title_with_markup_is_escaped_not_injected(client):
+    title = 'Tom & Jerry <script>alert("x")</script>'
+    assert client.patch("/v1/feed", json={"title": title}, headers=AUTH).status_code == 200
+    assert channel_of(client).findtext("title") == title  # survives the XML intact
+    setup = client.get(
+        client.get("/v1/feed/setup", headers=AUTH)
+        .json()["setup_url"]
+        .removeprefix("http://testserver")
+    )
+    assert "<script>alert" not in setup.text
+    assert "Tom &amp; Jerry &lt;script&gt;" in setup.text
+
+
+def test_feed_title_survives_a_restart(calls):
+    with TestClient(app) as c:
+        c.patch("/v1/feed", json={"title": "Chris's Briefcast"}, headers=AUTH)
+        c.post("/v1/feed/rotate", headers=AUTH)  # rotating keeps the title too
+    settings.database_path.unlink()
+    with TestClient(app) as c:
+        assert channel_of(c).findtext("title") == "Chris's Briefcast"
+
+
+def test_feed_lists_an_owner_with_the_contact_email(client, monkeypatch):
+    monkeypatch.setattr(settings, "contact_email", "me@example.com")
+    owner = channel_of(client).find(f"{ITUNES}owner")
+    assert owner.findtext(f"{ITUNES}email") == "me@example.com"
+    assert owner.findtext(f"{ITUNES}name") == "Briefcast"
+    assert channel_of(client).findtext(f"{ITUNES}author") == "Briefcast"
+
+    monkeypatch.setattr(settings, "contact_email", "")
+    assert channel_of(client).find(f"{ITUNES}owner") is None
+
+
+# --- Show notes --------------------------------------------------------------
+
+SCRIPT_WITH_NOTES = {
+    "title": "Robots That Swim",
+    "summary": "Tiny robots swim with vibrating tails. Thicker liquids are next.",
+    "key_points": ["They are the size of a grain of rice.", "Top speed is two body lengths a second.",
+                   "Tests ran for six weeks."],
+    "turns": [{"speaker": "Host A", "text": "Hi."}, {"speaker": "Host B", "text": "Bye."}],
+    "citations": [{"claim": "They swim.", "source_index": 1}],
+}  # fmt: skip
+
+
+def test_show_notes_have_summary_key_points_and_linked_sources(client, calls, monkeypatch):
+    monkeypatch.setattr(jobs, "write_script", lambda *a, **k: SCRIPT_WITH_NOTES)
+
+    def fake_get(url):
+        import httpx
+
+        return httpx.Response(
+            200, text="<html><head><title>Tiny Robots & Co</title></head><body><article>"
+            + "<p>Robots the size of rice swim using tails. " * 20 + "</p></article></body></html>",
+            headers={"content-type": "text/html"}, request=httpx.Request("GET", url),
+        )  # fmt: skip
+
+    monkeypatch.setattr(sources, "_http_get", fake_get)
+    body = {
+        "inputs": ["https://news.example.com/robots?id=1&x=2", "Some pasted notes."],
+        "minutes": 1,
+    }
+    job_id = client.post("/v1/briefings", json=body, headers=AUTH).json()["id"]
+    assert wait_for(client, job_id)["status"] == "done"
+
+    saved = json.loads(feed.episode_path(job_id).read_text())
+    assert saved["key_points"] == SCRIPT_WITH_NOTES["key_points"]
+    assert saved["sources"] == [
+        {"url": "https://news.example.com/robots?id=1&x=2", "title": "Tiny Robots & Co"}
+    ]  # the pasted text has no link
+
+    item = channel_of(client).find("item")
+    notes = item.findtext("description")
+    assert notes.startswith(f"<p>{SCRIPT_WITH_NOTES['summary']}</p>")
+    assert "<li>Top speed is two body lengths a second.</li>" in notes
+    assert (
+        '<a href="https://news.example.com/robots?id=1&amp;x=2">Tiny Robots &amp; Co</a>' in notes
+    )
+    assert item.findtext(f"{CONTENT}encoded") == notes
+    assert item.findtext(f"{ITUNES}summary") == SCRIPT_WITH_NOTES["summary"]
+
+
+def test_old_episodes_without_notes_still_work(client):
+    owner = db.owner_id(KEY)
+    job_id = "a" * 32
+    settings.output_dir.mkdir(parents=True, exist_ok=True)
+    (settings.output_dir / f"{job_id}.mp3").write_bytes(b"old mp3")
+    feed.episode_path(job_id).write_text(json.dumps({  # the Stage 7 format
+        "id": job_id, "owner": owner, "title": "Old One", "summary": "From before notes.",
+        "duration_seconds": 30, "created_at": "2026-10-28T16:00:00+00:00", "size": 7,
+    }))  # fmt: skip
+
+    item = channel_of(client).find("item")
+    assert item.findtext("description") == "<p>From before notes.</p>"
+    url = item.find("enclosure").get("url").removeprefix("http://testserver")
+    assert client.get(url).content == b"old mp3"
+
+
+def test_show_notes_escape_markup_and_skip_non_web_links():
+    notes = feed.show_notes_html({
+        "summary": "A <b>bold</b> claim & more.",
+        "key_points": ['<img src=x onerror="alert(1)">'],
+        "sources": [{"url": "javascript:alert(1)", "title": "bad"},
+                    {"url": "https://ok.example.com/a", "title": None}],
+    })  # fmt: skip
+    assert "<b>" not in notes and "&lt;b&gt;bold&lt;/b&gt; claim &amp; more." in notes
+    assert "<img" not in notes
+    assert "javascript:" not in notes
+    assert '<a href="https://ok.example.com/a">https://ok.example.com/a</a>' in notes
+
+
+# --- Setup page --------------------------------------------------------------
+
+
+def setup_path(client, headers=AUTH) -> str:
+    url = client.get("/v1/feed/setup", headers=headers).json()["setup_url"]
+    return url.removeprefix("http://testserver")
+
+
+def test_setup_url_needs_auth_and_matches_the_feed(client):
+    assert client.get("/v1/feed/setup").status_code == 401
+    path = setup_path(client)
+    assert path == feed_path(client).removesuffix(".xml") + "/setup"
+    assert client.get("/v1/feed", headers=AUTH).json()["setup_url"].endswith(path)
+
+
+def test_setup_page_has_the_apple_button_and_copy_link(client):
+    path = setup_path(client)
+    feed_url = "http://testserver" + feed_path(client)
+    r = client.get(path)  # no Authorization header: the token in the path is enough
+
+    assert r.status_code == 200
+    assert r.headers["content-type"].startswith("text/html")
+    page = r.text
+    assert 'name="viewport"' in page  # mobile friendly
+    assert f'href="podcast://testserver{feed_path(client)}"' in page
+    assert "Add to Apple Podcasts" in page and "Copy feed link" in page
+    assert json.dumps(feed_url) in page  # what the copy button copies
+    assert "My Briefcast" in page
+    # The URL holds the token: keep it out of caches, search and Referer headers.
+    assert r.headers["cache-control"] == "no-store"
+    assert r.headers["referrer-policy"] == "no-referrer"
+    assert "noindex" in r.headers["x-robots-tag"]
+    assert "default-src 'none'" in r.headers["content-security-policy"]
+    assert client.head(path).status_code == 200
+
+
+def test_setup_page_follows_the_feed_rules(client, monkeypatch):
+    assert client.get("/feed/wrong-token/setup").status_code == 404
+    old = setup_path(client)
+    client.post("/v1/feed/rotate", headers=AUTH)
+    assert client.get(old).status_code == 404  # rotated away
+    assert client.get(setup_path(client)).status_code == 200
+
+    feed._hits.clear()
+    monkeypatch.setattr(settings, "feed_rate_limit_per_minute", 2)
+    path = setup_path(client)
+    assert [client.get(path).status_code for _ in range(3)] == [200, 200, 429]

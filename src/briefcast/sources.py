@@ -12,6 +12,7 @@ import httpx
 import trafilatura
 
 from briefcast import safe_http
+from briefcast.config import settings
 
 # Cap each source at 40,000 characters (roughly 10,000 tokens, or a 15-20 page
 # article). That's far more than a 5-minute briefing can cover, and it keeps
@@ -30,7 +31,7 @@ SOURCE_SEPARATOR = "---"
 # servers, which is what broke URL fetches on Cloud Run. Their policy asks
 # bots for a name, a link, and a contact, like this:
 # https://meta.wikimedia.org/wiki/User-Agent_policy
-USER_AGENT = "Briefcast/0.1 (+https://github.com/briefcast; contact: chrisofmel@gmail.com)"
+USER_AGENT = f"Briefcast/0.1 (+https://github.com/briefcast; contact: {settings.contact_email})"
 FETCH_TIMEOUT = 20  # seconds
 
 
@@ -49,6 +50,23 @@ def _cap(text: str, limit: int = MAX_CHARS_PER_SOURCE) -> str:
     tail = limit - head
     cut = len(text) - head - tail
     return f"{text[:head]}\n\n[... {cut:,} characters cut for length ...]\n\n{text[-tail:]}"
+
+
+def source_link(source: str) -> dict | None:
+    """The {"url", "title"} of a fetched web page source, from its header line.
+
+    fetch_url starts each page with "Web page: <title> (<url>)" or
+    "Web page: <url>". Plain text sources have no link and give None.
+    """
+    first = source.split("\n", 1)[0]
+    if not first.startswith("Web page: "):
+        return None
+    rest = first.removeprefix("Web page: ")
+    title, url = None, rest
+    if rest.endswith(")") and " (" in rest:
+        # Split on the LAST " (" since titles can contain brackets too.
+        title, url = rest[:-1].rsplit(" (", 1)
+    return {"url": url, "title": title} if is_url(url) else None
 
 
 def split_sources(text: str) -> list[str]:
