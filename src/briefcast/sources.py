@@ -25,11 +25,12 @@ TEXT_SUFFIXES = {".txt", ".md", ".json", ".log"}
 # In .txt and .md files, a line containing only this separates sources.
 SOURCE_SEPARATOR = "---"
 
-# Some sites block requests that don't look like they come from a browser.
-USER_AGENT = (
-    "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/130.0 Safari/537.36"
-)
+# Say honestly who we are, with a way to contact us. Wikipedia (and other
+# sites) block requests that pretend to be a browser but come from cloud
+# servers, which is what broke URL fetches on Cloud Run. Their policy asks
+# bots for a name, a link, and a contact, like this:
+# https://meta.wikimedia.org/wiki/User-Agent_policy
+USER_AGENT = "Briefcast/0.1 (+https://github.com/briefcast; contact: chrisofmel@gmail.com)"
 FETCH_TIMEOUT = 20  # seconds
 
 

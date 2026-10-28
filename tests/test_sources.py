@@ -79,7 +79,7 @@ def test_unsupported_content_type(monkeypatch):
         sources.load_sources(["https://example.com/paper.pdf"])
 
 
-def test_real_fetch_sends_browser_user_agent_and_timeout(monkeypatch):
+def test_real_fetch_sends_honest_user_agent_and_timeout(monkeypatch):
     seen = {}
 
     def fake_request(method, url, **kwargs):
@@ -90,7 +90,12 @@ def test_real_fetch_sends_browser_user_agent_and_timeout(monkeypatch):
     monkeypatch.setattr(sources.safe_http, "request", fake_request)
     sources._http_get("https://example.com")
 
-    assert "Mozilla" in seen["headers"]["User-Agent"]
+    # Names the bot and gives a contact (Wikipedia's User-Agent policy), and
+    # doesn't pretend to be a browser.
+    agent = seen["headers"]["User-Agent"]
+    assert agent.startswith("Briefcast/")
+    assert "contact: " in agent and "@" in agent
+    assert "Mozilla" not in agent
     assert seen["timeout"] == sources.FETCH_TIMEOUT
     assert seen["follow_redirects"] is True
 

@@ -169,8 +169,8 @@ the official `mcp` SDK. In mcp 2.x, FastMCP is called `MCPServer`
 
 `load_sources(inputs)` turns a mix of inputs into a list of source strings:
 
-- **URL** (`http://` or `https://`): fetched with httpx (20s timeout, browser
-  User-Agent, follows redirects). For HTML, trafilatura extracts the main text and
+- **URL** (`http://` or `https://`): fetched with httpx (20s timeout, an honest
+  `Briefcast/0.1 (...; contact: ...)` User-Agent per Wikipedia's policy, follows redirects). For HTML, trafilatura extracts the main text and
   drops nav/ads/footers/comments. Plain-text and JSON responses are used as-is.
   Each source starts with a `Web page: <title> (<url>)` line so hosts can name it.
 - **SSRF guard** (`safe_http.py`, used by URL fetches and webhooks): only
