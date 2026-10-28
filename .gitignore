@@ -1,9 +1,19 @@
-# Secrets
+# Secrets (also any .env backup like .env.bak or .env~, but keep the template)
 .env
+.env.*
+.env~
+!.env.example
 
-# Generated audio and local database
+# Generated audio and local database (the extra patterns catch stray copies)
 output/
 data/
+*.mp3
+*.wav
+*.db
+*.sqlite
+*.sqlite3
+*.db-wal
+*.db-shm
 
 # Python
 __pycache__/
