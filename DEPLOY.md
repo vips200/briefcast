@@ -265,6 +265,46 @@ gcloud run deploy briefcast --source .
 gcloud run services update briefcast --update-env-vars="RATE_LIMIT_PER_HOUR=20,MAX_INPUT_CHARS=50000"
 ```
 
+## 8. Your own domain (optional)
+
+Cloud Run *domain mappings* give a domain free, auto-renewing HTTPS without
+a paid load balancer. They're a beta feature and only some regions have
+them (us-east1 and us-central1 do). This is how `briefcast.dev` (bought on
+Porkbun) was set up:
+
+1. **Prove you own it.** `gcloud domains verify briefcast.dev` opens Google
+   Search Console (use the same Google account as gcloud). Pick *Domain*,
+   copy the `google-site-verification=...` text, add it in Porkbun as a
+   **TXT** record with an empty host, wait a few minutes, click *Verify*.
+   Leave that TXT record in place: Google re-checks it.
+2. **Map it** (needs `gcloud components install beta` once):
+
+   ```bash
+   gcloud beta run domain-mappings create --service briefcast --domain briefcast.dev --region us-east1
+   ```
+
+   It prints the DNS records to add.
+3. **DNS in Porkbun** (*Domain Management → DNS*): delete the parking
+   records (ALIAS and `*` CNAME to `pixie.porkbun.com`), then add, all with
+   an empty host: **A** `216.239.32.21`, `216.239.34.21`, `216.239.36.21`,
+   `216.239.38.21`, and optionally **AAAA** `2001:4860:4802:32::15`,
+   `…:34::15`, `…:36::15`, `…:38::15` for IPv6.
+4. **Wait for the certificate** (15 minutes to a few hours). Check with
+   `gcloud beta run domain-mappings describe --domain briefcast.dev --region us-east1`
+   until it says Ready, or until `curl https://briefcast.dev/health` works.
+   `.dev` domains only work over HTTPS, so nothing loads before that.
+5. **Only then** point the app at it, so feed episodes never link to an
+   address that doesn't work yet:
+
+   ```bash
+   gcloud run services update briefcast --region us-east1 --update-env-vars="PUBLIC_BASE_URL=https://briefcast.dev"
+   ```
+
+The `run.app` address keeps working too. Feed tokens don't depend on the
+address, so podcast apps already following the old feed URL keep getting
+new episodes (their mp3 links now point at the new domain). `GET /v1/feed`
+hands out the new address from then on.
+
 ## Before you rely on it: saved files disappear
 
 Cloud Run containers have no lasting disk. Anything the app writes, meaning

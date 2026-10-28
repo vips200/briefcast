@@ -8,7 +8,8 @@ input loading from text/files/URLs plus an agent-log recap mode (`sources.py`),
 a FastAPI job API with SQLite storage (`main.py`, `jobs.py`, `db.py`), and an
 MCP server for AI agents (`mcp_server.py`). Stage 6a (prepared, not deployed):
 SSRF guard (`safe_http.py`), API size and rate limits, Dockerfile, and
-`DEPLOY.md` for Google Cloud Run (deployed in us-east1). Stage 7: a private
+`DEPLOY.md` for Google Cloud Run (deployed in us-east1, live at
+https://briefcast.dev through a Cloud Run domain mapping, DEPLOY.md step 8). Stage 7: a private
 podcast feed per API key (`feed.py`). Landing page at `/` with a sample
 episode and an email waitlist.
 
