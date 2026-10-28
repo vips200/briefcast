@@ -9,7 +9,8 @@ a FastAPI job API with SQLite storage (`main.py`, `jobs.py`, `db.py`), and an
 MCP server for AI agents (`mcp_server.py`). Stage 6a (prepared, not deployed):
 SSRF guard (`safe_http.py`), API size and rate limits, Dockerfile, and
 `DEPLOY.md` for Google Cloud Run (deployed in us-east1). Stage 7: a private
-podcast feed per API key (`feed.py`).
+podcast feed per API key (`feed.py`). Landing page at `/` with a sample
+episode and an email waitlist.
 
 ## How it will work (planned pipeline)
 
@@ -185,6 +186,24 @@ while editing code; it's off by default because a reload marks running jobs fail
 - Briefings made before Stage 7, or by the CLI, have no episode file and
   aren't in the feed.
 
+## Landing page and waitlist
+
+- `GET|HEAD /` serves `static/index.html` (one file, inline CSS and JS, no
+  external requests) with a strict CSP and a 5-minute public cache.
+- `GET|HEAD /static/sample.mp3` is a public sample episode, made by Briefcast
+  from `samples/agent_run.log` (a made-up run). Never put a real feed URL,
+  feed token or private episode on this page (a test checks for feed links).
+  The sample is allowed in git by a `!` line in `.gitignore`.
+- `POST /waitlist` takes a normal form post (`email`, plus a hidden `website`
+  honeypot), parsed with `parse_qs` so we don't need python-multipart. With
+  `Accept: application/json` it answers JSON (the page's script), otherwise a
+  small thank-you page. Emails are lowercased and stored in the `waitlist`
+  table (`INSERT OR IGNORE`, same answer for repeats). New signups are capped
+  at `WAITLIST_LIMIT_PER_HOUR` (100) for everyone together. Emails are never
+  logged. Read them with
+  `sqlite3 data/briefcast.db "SELECT * FROM waitlist"` (on Cloud Run the
+  database lives in Litestream's backup).
+
 ## MCP server (Stage 5)
 
 `uv run briefcast mcp` runs an MCP server over stdio (`mcp_server.py`), built on
@@ -320,6 +339,8 @@ briefcast/
 │   ├── safe_http.py     # HTTP that refuses private/local addresses (SSRF guard)
 │   ├── feed.py          # Stage 7: private podcast feed (tokens, episodes, RSS)
 │   ├── static/cover.png # podcast cover art (1400x1400)
+│   ├── static/index.html # the landing page at /
+│   ├── static/sample.mp3 # public sample episode for the landing page
 │   ├── script.py        # Stage 1: sources -> two-host script via Gemini
 │   ├── audio.py         # Stage 2: script -> mp3 via Gemini TTS + ffmpeg
 │   └── sources.py       # Stage 3: text / files / URLs -> source texts

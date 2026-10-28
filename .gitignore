@@ -8,6 +8,8 @@
 output/
 data/
 *.mp3
+# ...except the landing page's public sample episode
+!src/briefcast/static/sample.mp3
 *.wav
 *.db
 *.sqlite

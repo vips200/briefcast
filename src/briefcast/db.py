@@ -36,6 +36,15 @@ CREATE TABLE IF NOT EXISTS jobs (
 )
 """
 
+# Emails from the landing page's waitlist form. One row per address: signing
+# up twice keeps the first row (and its date).
+WAITLIST_SCHEMA = """
+CREATE TABLE IF NOT EXISTS waitlist (
+    email      TEXT PRIMARY KEY,
+    created_at TEXT NOT NULL
+)
+"""
+
 
 def _now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
@@ -59,6 +68,7 @@ def init() -> None:
         # litestream.yml). It's saved in the file, so setting it once is enough.
         conn.execute("PRAGMA journal_mode = WAL")
         conn.execute(SCHEMA)
+        conn.execute(WAITLIST_SCHEMA)
 
 
 def _to_dict(row: sqlite3.Row | None) -> dict | None:
@@ -158,3 +168,21 @@ def queued_job_ids() -> list[str]:
             "SELECT id FROM jobs WHERE status = 'queued' ORDER BY created_at, rowid"
         )
         return [r["id"] for r in rows]
+
+
+def add_to_waitlist(email: str) -> bool:
+    """Save a waitlist signup. Returns False if the email was already on it."""
+    with closing(connect()) as conn, conn:
+        cursor = conn.execute(
+            "INSERT OR IGNORE INTO waitlist (email, created_at) VALUES (?, ?)", (email, _now())
+        )
+    return cursor.rowcount == 1
+
+
+def waitlist_count_since(since: str) -> int:
+    """How many new signups arrived at or after `since` (for the rate limit)."""
+    with closing(connect()) as conn:
+        row = conn.execute(
+            "SELECT COUNT(*) FROM waitlist WHERE created_at >= ?", (since,)
+        ).fetchone()
+    return row[0]

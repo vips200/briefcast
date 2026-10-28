@@ -12,6 +12,9 @@ Endpoints:
     GET  /feed/{token}/{id}.mp3 an episode's audio (secret URL, no header)
     GET  /feed/{token}/setup    phone page with an "Add to Apple Podcasts" button
     GET  /static/cover.png      the podcast cover art
+    GET  /                      the public landing page
+    GET  /static/sample.mp3     the landing page's sample episode
+    POST /waitlist              the landing page's email signup form
     GET  /health                no auth, for checking the server is up
 
 /v1 and /files need "Authorization: Bearer <key>", where <key> is one of
@@ -26,9 +29,10 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Literal
+from urllib.parse import parse_qs
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Response
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field, HttpUrl, field_validator
 
@@ -329,3 +333,90 @@ def get_cover() -> FileResponse:
     # HEAD too: Apple checks the artwork with a HEAD request first.
     return FileResponse(feed.COVER_PATH, media_type="image/png",
                         headers={"Cache-Control": "public, max-age=86400"})  # fmt: skip
+
+
+# --- Landing page and waitlist -----------------------------------------------
+
+STATIC_DIR = Path(__file__).parent / "static"
+LANDING_PAGE = (STATIC_DIR / "index.html").read_text()
+# The sample episode was made by Briefcast from samples/agent_run.log, a
+# made-up agent run. It's public on purpose and has nothing to do with any
+# real feed, so the page never needs a feed URL or token.
+SAMPLE_MP3 = STATIC_DIR / "sample.mp3"
+
+# Everything the page uses is inline or from this server; nothing else may load.
+LANDING_CSP = (
+    "default-src 'none'; img-src 'self'; media-src 'self'; style-src 'unsafe-inline'; "
+    "script-src 'unsafe-inline'; connect-src 'self'; form-action 'self'; base-uri 'none'; "
+    "frame-ancestors 'none'"
+)
+
+
+@app.api_route("/", methods=["GET", "HEAD"], response_class=HTMLResponse)
+def landing_page() -> HTMLResponse:
+    return HTMLResponse(
+        LANDING_PAGE,
+        headers={"Cache-Control": "public, max-age=300", "Content-Security-Policy": LANDING_CSP},
+    )
+
+
+@app.api_route("/static/sample.mp3", methods=["GET", "HEAD"], response_class=FileResponse)
+def get_sample() -> FileResponse:
+    # FileResponse handles Range requests, which the browser's audio player
+    # uses to start playing before the whole file has arrived.
+    return FileResponse(SAMPLE_MP3, media_type="audio/mpeg",
+                        headers={"Cache-Control": "public, max-age=86400"})  # fmt: skip
+
+
+# Good enough to catch typos; the only real test of an address is mailing it.
+EMAIL_PATTERN = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
+MAX_FORM_BYTES = 2_000
+
+THANKS_PAGE = """<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Briefcast waitlist</title>
+<style>:root {{ color-scheme: light dark; }}
+body {{ font: 17px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+       max-width: 440px; margin: 0 auto; padding: 48px 16px; }}</style></head>
+<body><h1>{heading}</h1><p>{message}</p><p><a href="/">Back to Briefcast</a></p></body></html>
+"""
+
+
+def _waitlist_reply(request: Request, status: int, message: str) -> Response:
+    """JSON for the page's own script, a small HTML page for a plain form post."""
+    if "application/json" in request.headers.get("accept", ""):
+        return JSONResponse({"ok": status == 200, "message": message}, status_code=status)
+    heading = "You're on the list" if status == 200 else "That didn't work"
+    return HTMLResponse(THANKS_PAGE.format(heading=heading, message=message), status_code=status)
+
+
+@app.post("/waitlist")
+async def join_waitlist(request: Request) -> Response:
+    """Save an email from the landing page's form (sent as a normal form post).
+
+    We read the form ourselves with parse_qs instead of FastAPI's Form(),
+    which would need an extra package (python-multipart) for one field.
+    """
+    body = await request.body()
+    if len(body) > MAX_FORM_BYTES:
+        return _waitlist_reply(request, 413, "That form was too large.")
+    form = parse_qs(body.decode("utf-8", errors="replace"))
+    email = form.get("email", [""])[0].strip().lower()
+
+    # "website" is a hidden field people never see or fill in, but form-filling
+    # bots usually do. Pretend it worked so they don't learn to skip it.
+    if form.get("website", [""])[0]:
+        return _waitlist_reply(request, 200, "Thanks! We'll email you when there's a spot.")
+    if len(email) > 254 or not EMAIL_PATTERN.fullmatch(email):
+        return _waitlist_reply(request, 422, "Please enter a valid email address.")
+
+    since = (datetime.now(UTC) - timedelta(hours=1)).isoformat(timespec="seconds")
+    if db.waitlist_count_since(since) >= settings.waitlist_limit_per_hour:
+        return _waitlist_reply(request, 429, "Lots of signups right now. Please try again later.")
+
+    # Same answer whether or not the email was already there, so the form
+    # can't be used to check who signed up. The email itself is never logged.
+    if db.add_to_waitlist(email):
+        _log.info("New waitlist signup.")
+    return _waitlist_reply(request, 200, "Thanks! We'll email you when there's a spot.")

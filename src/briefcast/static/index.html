@@ -1,0 +1,290 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Briefcast: your AI coding agent's work, as a podcast</title>
+<meta name="description" content="Briefcast turns a Claude Code session into a short two-host podcast episode, named after your project, in your own private feed for Apple Podcasts.">
+<meta property="og:title" content="Briefcast">
+<meta property="og:description" content="Hear what your AI coding agent did, as a podcast on your phone.">
+<meta property="og:image" content="/static/cover.png">
+<meta name="theme-color" content="#5b3fd1">
+<link rel="icon" href="/static/cover.png">
+<link rel="apple-touch-icon" href="/static/cover.png">
+<style>
+  /* Same palette as the feed setup page (feed.py), so the two feel like one product. */
+  :root { color-scheme: light dark; --bg: #f6f5fb; --card: #fff; --text: #1d1b2e;
+          --muted: #5d5a73; --accent: #5b3fd1; --accent-text: #fff; --border: #e2dff0;
+          --soft: #ece8fb; --good: #1f7a4d; --bad: #b3261e; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #14132a; --card: #1f1d3a; --text: #f1effa; --muted: #b9b5d6;
+            --accent: #9b85ff; --accent-text: #14132a; --border: #34315a;
+            --soft: #2a2750; --good: #6fd3a0; --bad: #ff8a80; } }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 17px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+         -webkit-text-size-adjust: 100%; }
+  a { color: var(--accent); }
+  .wrap { max-width: 980px; margin: 0 auto; padding: 0 16px; }
+  section { padding: 56px 0; }
+  h1, h2, h3 { line-height: 1.2; letter-spacing: -0.01em; }
+  h2 { font-size: 1.7rem; margin: 0 0 8px; }
+  .lead { color: var(--muted); margin: 0 0 28px; max-width: 620px; }
+  .muted { color: var(--muted); }
+
+  /* Header */
+  header { padding: 16px 0; }
+  header .wrap { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; color: var(--text);
+           text-decoration: none; font-size: 1.1rem; }
+  .brand img { width: 32px; height: 32px; border-radius: 8px; }
+
+  /* Buttons */
+  .button { display: inline-block; padding: 13px 22px; border-radius: 12px; border: 0;
+            font: inherit; font-weight: 600; text-decoration: none; cursor: pointer;
+            text-align: center; }
+  .primary { background: var(--accent); color: var(--accent-text); }
+  .secondary { color: var(--accent); border: 1.5px solid var(--accent); background: transparent; }
+  .small { padding: 8px 14px; font-size: 0.95rem; }
+
+  /* Hero */
+  .hero { padding-top: 24px; display: grid; gap: 40px; align-items: center; }
+  .hero h1 { font-size: clamp(2rem, 6vw, 3.1rem); margin: 0 0 16px; }
+  .hero .lead { font-size: 1.12rem; }
+  .actions { display: flex; flex-wrap: wrap; gap: 12px; }
+  @media (min-width: 820px) { .hero { grid-template-columns: 1.15fr 1fr; } }
+
+  /* Example feed, drawn like a podcast app's episode list */
+  .feed { margin: 0; justify-self: center; width: 100%; max-width: 400px; }
+  .phone { background: var(--card); border: 1px solid var(--border); border-radius: 28px;
+           padding: 20px; box-shadow: 0 20px 50px rgba(40, 20, 120, 0.12); max-width: 400px;
+           width: 100%; justify-self: center; }
+  .show { display: flex; gap: 14px; align-items: center; padding-bottom: 16px;
+          border-bottom: 1px solid var(--border); }
+  .show img { width: 72px; height: 72px; border-radius: 14px; }
+  .show strong { display: block; font-size: 1.05rem; }
+  .show span, .ep small { color: var(--muted); font-size: 0.85rem; }
+  .ep { padding: 14px 0; border-bottom: 1px solid var(--border); }
+  .ep:last-child { border-bottom: 0; padding-bottom: 0; }
+  .ep b { display: block; font-size: 0.98rem; }
+  .tag { display: inline-block; background: var(--soft); color: var(--accent); font-weight: 700;
+         font-size: 0.78rem; padding: 2px 8px; border-radius: 6px; margin-right: 4px; }
+  .caption { text-align: center; font-size: 0.8rem; margin-top: 10px; }
+
+  /* Cards */
+  .grid { display: grid; gap: 16px; }
+  @media (min-width: 720px) { .grid.three { grid-template-columns: repeat(3, 1fr); } }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 18px;
+          padding: 22px; }
+  .card h3 { margin: 0 0 6px; font-size: 1.1rem; }
+  .card p { margin: 0; color: var(--muted); }
+  .step { display: inline-flex; width: 32px; height: 32px; border-radius: 50%;
+          align-items: center; justify-content: center; background: var(--accent);
+          color: var(--accent-text); font-weight: 700; margin-bottom: 12px; }
+  code { font: 0.85em ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--soft);
+         padding: 2px 6px; border-radius: 6px; overflow-wrap: anywhere; }
+
+  /* Sample player */
+  .player { display: flex; gap: 18px; align-items: center; flex-wrap: wrap; }
+  .player img { width: 96px; height: 96px; border-radius: 16px; }
+  .player div { flex: 1 1 240px; min-width: 0; }
+  .player h3 { margin: 0 0 4px; }
+  audio { width: 100%; margin-top: 14px; }
+
+  /* FAQ */
+  details { background: var(--card); border: 1px solid var(--border); border-radius: 14px;
+            padding: 16px 20px; margin-bottom: 10px; }
+  summary { font-weight: 600; cursor: pointer; }
+  details p { color: var(--muted); margin: 10px 0 0; }
+
+  /* Waitlist */
+  .signup { text-align: center; }
+  .signup .lead { margin-left: auto; margin-right: auto; }
+  form { display: flex; gap: 10px; max-width: 480px; margin: 0 auto; flex-wrap: wrap; }
+  input[type=email] { flex: 1 1 220px; min-width: 0; padding: 13px 14px; border-radius: 12px;
+                      border: 1.5px solid var(--border); background: var(--card);
+                      color: var(--text); font: inherit; }
+  input[type=email]:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+  form .button { flex: 0 0 auto; }
+  @media (max-width: 420px) { form .button { flex: 1 1 100%; } }
+  .hp { position: absolute; left: -9999px; width: 1px; height: 1px; overflow: hidden; }
+  #status { min-height: 1.5em; margin: 14px 0 0; font-weight: 600; }
+  #status.good { color: var(--good); }
+  #status.bad { color: var(--bad); }
+
+  footer { padding: 32px 0 48px; text-align: center; color: var(--muted); font-size: 0.9rem; }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="wrap">
+    <a class="brand" href="/"><img src="/static/cover.png" alt="" width="32" height="32">Briefcast</a>
+    <a class="button secondary small" href="#waitlist">Join the waitlist</a>
+  </div>
+</header>
+
+<main>
+  <div class="wrap">
+    <section class="hero">
+      <div>
+        <h1>Hear what your AI coding agent did, as a podcast on your phone.</h1>
+        <p class="lead">Briefcast turns a Claude Code session into a short two-host episode:
+          what the agent set out to do, what worked, what broke, and what needs you. It lands in
+          your own private podcast feed, named after the project it's about.</p>
+        <div class="actions">
+          <a class="button primary" href="#waitlist">Join the waitlist</a>
+          <a class="button secondary" href="#sample">Play a sample</a>
+        </div>
+      </div>
+
+      <figure class="feed">
+      <div class="phone" aria-label="Example of a private Briefcast feed in a podcast app">
+        <div class="show">
+          <img src="/static/cover.png" alt="" width="72" height="72">
+          <div><strong>My Briefcast</strong><span>Private feed · New episodes appear on their own</span></div>
+        </div>
+        <div class="ep"><span class="tag">shopfront-admin</span><small>Today · 3 min</small>
+          <b>CSV export ships, and a permission bug gets caught</b></div>
+        <div class="ep"><span class="tag">garden-planner</span><small>Yesterday · 2 min</small>
+          <b>The flaky calendar test, finally explained</b></div>
+        <div class="ep"><span class="tag">api-gateway</span><small>Mon · 3 min</small>
+          <b>Rate limits are in; two decisions are waiting for you</b></div>
+      </div>
+      <figcaption class="caption muted">Example feed. Projects and titles are illustrative.</figcaption>
+      </figure>
+    </section>
+  </div>
+
+  <section>
+    <div class="wrap">
+      <h2>Built for builders with too many projects</h2>
+      <p class="lead">Agents work while you're away. Briefcast tells you what happened while you
+        walk, drive or do the dishes, without opening a laptop.</p>
+      <div class="grid three">
+        <div class="card"><h3>Your own private feed</h3>
+          <p>Every recap goes into a podcast feed only you have the link to. Follow it once in
+            Apple Podcasts, Overcast or Pocket Casts and new episodes just show up.</p></div>
+        <div class="card"><h3>Named after the project</h3>
+          <p>Briefcast reads the project name from Claude Code and your git repo, so each episode
+            says which project it's about, in the title and in the first sentence.</p></div>
+        <div class="card"><h3>Honest, not hype</h3>
+          <p>One host walks through the run; the other is a skeptical reviewer. Every episode ends
+            on what still needs a human, with show notes and key points.</p></div>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <div class="wrap">
+      <h2>How it works</h2>
+      <p class="lead">Three steps, about two minutes from asking to listening.</p>
+      <div class="grid three">
+        <div class="card"><span class="step">1</span><h3>Connect the MCP server</h3>
+          <p>Add Briefcast to Claude Code with one <code>claude mcp add</code> command. It also
+            works with other MCP clients like Cursor.</p></div>
+        <div class="card"><span class="step">2</span><h3>Ask for a recap</h3>
+          <p>At the end of a session, say <em>"recap this session as a podcast."</em> Briefcast
+            writes a two-host script from the run and voices it.</p></div>
+        <div class="card"><span class="step">3</span><h3>Listen in Apple Podcasts</h3>
+          <p>The episode appears in your private feed a minute or two later, with show notes,
+            ready on your phone.</p></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="sample">
+    <div class="wrap">
+      <h2>Hear a sample</h2>
+      <p class="lead">A real Briefcast episode, made from a sample run log of a coding agent adding
+        a CSV export to a made-up store's admin dashboard.</p>
+      <div class="card">
+        <div class="player">
+          <img src="/static/cover.png" alt="" width="96" height="96">
+          <div>
+            <h3>Exporting Orders and Catching Timeouts</h3>
+            <p>Agent recap · 2 min 39 s</p>
+          </div>
+        </div>
+        <!-- preload="none": the 2 MB file only downloads when someone presses play. -->
+        <audio controls preload="none" src="/static/sample.mp3">
+          <a href="/static/sample.mp3">Download the sample episode (mp3)</a>
+        </audio>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <div class="wrap">
+      <h2>Questions</h2>
+      <details><summary>Who can hear my episodes?</summary>
+        <p>Only people with your feed link. It's a long random link that isn't listed in any
+          podcast directory, and you can replace it any time; the old link stops working at once.</p></details>
+      <details><summary>Which podcast apps work?</summary>
+        <p>Apple Podcasts in one tap from a setup page, plus any app that can add a show by URL,
+          like Overcast and Pocket Casts.</p></details>
+      <details><summary>What do I need?</summary>
+        <p>Claude Code, or another AI tool that supports MCP servers. Nothing to install on your
+          phone beyond a podcast app.</p></details>
+      <details><summary>Where does my session go?</summary>
+        <p>The run's text is sent to Briefcast, which uses Google's Gemini models to write and
+          voice the script. Code, commands and file paths are described, never read out.</p></details>
+      <details><summary>How long are episodes?</summary>
+        <p>Agent recaps run about three minutes. Making one takes a minute or two.</p></details>
+      <details><summary>What does it cost?</summary>
+        <p>Nothing during early access. Join the waitlist and we'll email you when there's a spot.</p></details>
+    </div>
+  </section>
+
+  <section id="waitlist" class="signup">
+    <div class="wrap">
+      <h2>Join the waitlist</h2>
+      <p class="lead">Early access is opening a few builders at a time. Leave your email and
+        we'll send you an invite. No spam, no sharing.</p>
+      <form method="post" action="/waitlist" id="signup">
+        <label class="hp" aria-hidden="true">Leave this empty
+          <input type="text" name="website" tabindex="-1" autocomplete="off"></label>
+        <input type="email" name="email" required maxlength="254" autocomplete="email"
+               placeholder="you@example.com" aria-label="Email address">
+        <button class="button primary" type="submit">Join</button>
+      </form>
+      <p id="status" role="status" aria-live="polite"></p>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">Briefcast · Recaps of your AI agent's work, in your podcast app.</div>
+</footer>
+
+<script>
+  // Without this script the form still works as a normal post (the server
+  // replies with a small thank-you page). With it, people stay on this page.
+  const form = document.getElementById("signup");
+  const status = document.getElementById("status");
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const button = form.querySelector("button");
+    button.disabled = true;
+    status.className = "";
+    status.textContent = "Joining…";
+    try {
+      const response = await fetch("/waitlist", {
+        method: "POST",
+        headers: { "Accept": "application/json" },
+        body: new URLSearchParams(new FormData(form)),
+      });
+      const data = await response.json();
+      status.textContent = data.message;
+      status.className = data.ok ? "good" : "bad";
+      if (data.ok) form.reset();
+    } catch (e) {
+      status.textContent = "Something went wrong. Please try again.";
+      status.className = "bad";
+    }
+    button.disabled = false;
+  });
+</script>
+</body>
+</html>

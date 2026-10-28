@@ -72,6 +72,9 @@ class Settings(BaseSettings):
     # (unknown feed tokens share one allowance). Podcast apps download audio
     # in many small Range requests, so this is generous.
     feed_rate_limit_per_minute: int = 120
+    # New waitlist signups accepted per rolling hour, from everyone together
+    # (the form is public, so this stops a script from filling the table).
+    waitlist_limit_per_hour: int = 100
 
     # For the MCP server: the hosted Briefcast API and one of its API keys.
     # When both are set, MCP briefings are made by the API (so they show up in
