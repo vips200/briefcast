@@ -138,6 +138,29 @@ for s in gemini-api-key briefcast-api-keys; do
 done
 ```
 
+## 4b. Make a bucket for the mp3s
+
+Cloud Run's own disk is wiped on every restart (see the last section), so the
+mp3s go into a private Cloud Storage bucket instead. Bucket names are global,
+so we add the project ID. `--public-access-prevention` makes sure nothing in
+it can ever be made public by mistake:
+
+```bash
+PROJECT=$(gcloud config get-value project)
+gcloud storage buckets create gs://briefcast-audio-$PROJECT --location=us-central1 \
+  --uniform-bucket-level-access --public-access-prevention
+```
+
+Let the app's service account read and write files in that bucket only:
+
+```bash
+gcloud storage buckets add-iam-policy-binding gs://briefcast-audio-$PROJECT \
+  --member="serviceAccount:briefcast-run@$PROJECT.iam.gserviceaccount.com" \
+  --role="roles/storage.objectUser"
+```
+
+Use the same region for the bucket as for Cloud Run.
+
 ## 5. Deploy
 
 From the Briefcast folder:
@@ -155,7 +178,11 @@ gcloud run deploy briefcast \
   --max-instances=1 \
   --no-cpu-throttling \
   --memory=1Gi \
-  --timeout=300
+  --timeout=300 \
+  --execution-environment=gen2 \
+  --add-volume="name=output,type=cloud-storage,bucket=briefcast-audio-$(gcloud config get-value project),mount-options=uid=1000;gid=1000" \
+  --add-volume-mount="volume=output,mount-path=/mnt/output" \
+  --set-env-vars="OUTPUT_DIR=/mnt/output"
 ```
 
 `--source .` uploads this folder (minus everything in `.gcloudignore`, which
@@ -172,16 +199,23 @@ What the options mean, and why they matter here:
 | `--no-cpu-throttling` | **Required.** By default Cloud Run only gives the container CPU while it's answering a request. Briefcast answers `202` immediately and does the work afterwards in a background thread, which would otherwise freeze. This switches to instance-based billing: you pay while the instance is up (it still scales to zero after a while with no traffic). |
 | `--memory=1Gi` | Room for ffmpeg, plus the saved files, which live in memory on Cloud Run (see below). |
 | `--timeout=300` | Matches the app's 5-minute cap per briefing. |
+| `--execution-environment=gen2` | Needed for mounting a bucket. |
+| `--add-volume`, `--add-volume-mount` | Mount the bucket as the folder `/mnt/output`. `uid=1000;gid=1000` makes it writable by the app's non-root user (from the Dockerfile). |
+| `--set-env-vars=OUTPUT_DIR=/mnt/output` | Tells the app to save mp3s there. |
 
 ## 6. Tell the app its public address
 
-The deploy prints a *Service URL*. The app needs it in `PUBLIC_BASE_URL` so
-the `audio_url` in each job points there instead of `http://127.0.0.1:8000`:
+The deploy prints a *Service URL* like
+`https://briefcast-123456789.us-central1.run.app`. The app needs it in
+`PUBLIC_BASE_URL` so the `audio_url` in each job points there instead of
+`http://127.0.0.1:8000`. Copy it from the deploy output:
 
 ```bash
-URL=$(gcloud run services describe briefcast --format='value(status.url)')
-echo $URL
+URL=https://briefcast-PASTE-YOURS.run.app
 ```
+
+(Cloud Run also answers on an older-style address like
+`https://briefcast-abc123-uc.a.run.app`; both work.)
 
 ```bash
 gcloud run services update briefcast --update-env-vars="PUBLIC_BASE_URL=$URL"
@@ -239,6 +273,9 @@ deploy, and occasionally for maintenance. After that:
 - Old job ids give `404` and their mp3s are gone.
 - Job history and the hourly rate-limit counts start from zero.
 - Saved files also use up the container's memory (about 2 MB per 3-minute mp3).
+
+**Already done if you followed step 4b and 5: option B below.** mp3s are
+safe in the bucket; only the job records (SQLite) still reset.
 
 Jobs still work fine while the container is up, so a caller who downloads the
 mp3 soon after it's done won't notice. But it isn't a place to keep things.
