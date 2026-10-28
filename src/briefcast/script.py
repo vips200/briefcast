@@ -7,6 +7,7 @@ The main entry point is write_script(). It returns a plain dict like:
 
     {
         "title": "...",
+        "summary": "2-3 sentences on what the episode covers",
         "turns": [{"speaker": "Host A", "text": "..."}, ...],
         "citations": [{"claim": "...", "source_index": 1}, ...],
     }
@@ -17,7 +18,7 @@ sources are labelled in the prompt, and how the hosts say them out loud.
 
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from briefcast.config import settings
 from briefcast.gemini import REQUEST_TIMEOUT, get_client, with_fallback
@@ -43,7 +44,18 @@ class Citation(BaseModel):
 
 
 class Script(BaseModel):
+    # Listing summary as required puts it in the schema Gemini must follow,
+    # while the default still lets older saved scripts (without one) load.
+    model_config = ConfigDict(
+        json_schema_extra={"required": ["title", "summary", "turns", "citations"]}
+    )
+
     title: str = Field(description="A short, catchy episode title.")
+    summary: str = Field(
+        default="",
+        description="2-3 plain-text sentences saying what the episode covers, "
+        "for someone deciding whether to listen.",
+    )
     turns: list[Turn]
     citations: list[Citation]
 

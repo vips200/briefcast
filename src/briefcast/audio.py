@@ -162,8 +162,12 @@ def get_duration(path: Path) -> float:
 # --- Main function -----------------------------------------------------------
 
 
-def render_audio(script: dict, out_path: str) -> dict:
-    """Turn a script (from write_script) into an mp3 at out_path."""
+def render_audio(script: dict, out_path: str, on_chunk=None) -> dict:
+    """Turn a script (from write_script) into an mp3 at out_path.
+
+    on_chunk, if given, is called as on_chunk(i, total) before each TTS chunk,
+    so callers (like the MCP server) can report progress.
+    """
     turns = script.get("turns") or []
     if not turns:
         raise ValueError("Script has no turns to read.")
@@ -176,6 +180,8 @@ def render_audio(script: dict, out_path: str) -> dict:
     wav_chunks = []
     for i, chunk in enumerate(chunks, start=1):
         # Progress goes to stderr so it shows up live but stays out of the results.
+        if on_chunk:
+            on_chunk(i, len(chunks))
         words = sum(len(t["text"].split()) for t in chunk)
         print(f"  TTS chunk {i}/{len(chunks)} ({words} words)...", file=sys.stderr)
         started = time.monotonic()

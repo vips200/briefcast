@@ -1,4 +1,4 @@
-"""Stage 5: store briefing jobs in SQLite (Python's built-in sqlite3).
+"""Store the web API's briefing jobs in SQLite (Python's built-in sqlite3).
 
 Each function opens its own short-lived connection. That keeps things simple
 and safe across threads: the web server and the background worker never share

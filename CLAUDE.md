@@ -3,9 +3,10 @@
 An API that turns text, URLs, or agent logs into a short two-host podcast-style
 audio briefing (mp3) that cites its sources.
 
-**Status:** Stages 1–4 done: script writing (`script.py`), audio (`audio.py`),
+**Status:** Stages 1–5 done: script writing (`script.py`), audio (`audio.py`),
 input loading from text/files/URLs plus an agent-log recap mode (`sources.py`),
-and a FastAPI job API with SQLite storage (`main.py`, `jobs.py`, `db.py`).
+a FastAPI job API with SQLite storage (`main.py`, `jobs.py`, `db.py`), and an
+MCP server for AI agents (`mcp_server.py`).
 
 ## How it will work (planned pipeline)
 
@@ -69,6 +70,7 @@ Every Gemini call goes through these helpers. **Don't call the SDK without them.
 
 ```json
 {"title": "...",
+ "summary": "2-3 sentences on what the episode covers",
  "turns": [{"speaker": "Host A", "text": "..."}],
  "citations": [{"claim": "...", "source_index": 1}]}
 ```
@@ -117,6 +119,35 @@ while editing code; it's off by default because a reload marks running jobs fail
 - Tests fake `jobs.write_script` and `jobs.render_audio` and point the DB and
   output folder at `tmp_path`.
 
+## MCP server (Stage 5)
+
+`uv run briefcast mcp` runs an MCP server over stdio (`mcp_server.py`), built on
+the official `mcp` SDK. In mcp 2.x, FastMCP is called `MCPServer`
+(`mcp.server.mcpserver`). Setup for Claude Code / desktop / Cursor is in README.md.
+
+- Tools: `create_briefing(inputs, mode="agent_recap", minutes=3, focus=None)` and
+  `recap_agent_run(log_text, focus=None)` (agent_recap, 3 minutes). Both return
+  `{title, summary, duration_seconds, mp3_path}` (absolute path in `output/`,
+  with the script JSON next to it).
+- `summary` comes from the script itself (`Script.summary`, written by Gemini in
+  the same call). If it's empty, the first citation claims are used instead.
+- Same rules as the API: `allow_files=False`, minutes 1-15 (in the tool schema),
+  same `run_with_time_limit` cap and model fallback.
+- Progress: `render_audio(..., on_chunk=...)` feeds `ctx.report_progress`
+  (loading, script written, audio chunk X of Y, done). MCP requires progress
+  values to keep rising.
+- Every failure is raised as a `ToolError` with a friendly message
+  (`_friendly_error`), with the Gemini key and API keys redacted.
+- stdout is the protocol channel. Our output goes to stderr, and the SDK also
+  points fd 1 at stderr while it runs. The `briefcast` logger is INFO with
+  `propagate=False` (otherwise the SDK's root handler prints each line twice);
+  the server's own log level is WARNING. Never DEBUG.
+- Tests use an in-process `mcp.Client(mcp_server.mcp)` and fake
+  `mcp_server.write_script` / `mcp_server.render_audio`. One test launches
+  `briefcast mcp` over real stdio to check stdout stays clean.
+- Gemini sometimes drops a connection mid-TTS (`APIConnectionError`). `gemini.py`
+  doesn't treat that as "busy", so it is not retried and doesn't fall back.
+
 ## Sources (Stage 3)
 
 `load_sources(inputs)` turns a mix of inputs into a list of source strings:
@@ -137,7 +168,7 @@ while editing code; it's off by default because a reload marks running jobs fail
 
 ## Audio (Stage 2)
 
-`render_audio(script, out_path)` returns `{"path": str, "duration_seconds": float}`.
+`render_audio(script, out_path, on_chunk=None)` returns `{"path": str, "duration_seconds": float}`.
 
 - Voices: Host A = `Puck` (upbeat), Host B = `Kore` (firm). Change them with
   `HOST_A_VOICE` / `HOST_B_VOICE` in `.env`.
@@ -158,6 +189,7 @@ while editing code; it's off by default because a reload marks running jobs fail
 - Python 3.11, managed with **uv** (dependencies, virtualenv, running commands)
 - **FastAPI** + **uvicorn** for the HTTP API
 - **google-genai** SDK for Gemini script writing and multi-speaker TTS
+- **mcp** (official MCP Python SDK, 2.x) for the agent-facing MCP server
 - **ffmpeg** (system binary, not a Python package) for audio cleanup
 - **SQLite** (Python's built-in `sqlite3`) for storage
 - **pydantic-settings** for typed config from `.env`
@@ -170,6 +202,7 @@ while editing code; it's off by default because a reload marks running jobs fail
 ```
 briefcast/
 ├── CLAUDE.md            # this file: project guide, keep it updated
+├── README.md            # short intro + MCP setup for Claude / Cursor
 ├── pyproject.toml       # dependencies and tool config (edit deps via `uv add`)
 ├── uv.lock              # exact pinned versions, commit it
 ├── .python-version      # tells uv to use Python 3.11
@@ -178,10 +211,11 @@ briefcast/
 │   ├── __init__.py      # package version
 │   ├── config.py        # Settings class, reads .env
 │   ├── cli.py           # `briefcast` command (serve, script, audio)
-│   ├── db.py            # Stage 5: SQLite job storage
+│   ├── db.py            # SQLite job storage for the API
 │   ├── gemini.py        # shared Gemini client, retries, timeout, model fallback
 │   ├── jobs.py          # background worker queue, webhooks
 │   ├── main.py          # FastAPI app: endpoints and bearer auth
+│   ├── mcp_server.py    # Stage 5: MCP server (stdio) for AI agents
 │   ├── script.py        # Stage 1: sources -> two-host script via Gemini
 │   ├── audio.py         # Stage 2: script -> mp3 via Gemini TTS + ffmpeg
 │   └── sources.py       # Stage 3: text / files / URLs -> source texts
@@ -208,6 +242,7 @@ cp .env.example .env     # then put your GEMINI_API_KEY in .env
 
 ```bash
 uv run briefcast serve                                # API server at http://127.0.0.1:8000
+uv run briefcast mcp                                  # MCP server over stdio (for agents)
 uv run briefcast script samples/heat_pumps.txt --minutes 3   # print a script
 uv run briefcast script FILE --focus "costs" --json  # optional angle, raw JSON output
 uv run briefcast audio samples/heat_pumps.txt --minutes 3    # script + mp3 into output/

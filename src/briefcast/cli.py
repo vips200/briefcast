@@ -2,6 +2,7 @@
 
 Commands:
     serve [--reload]             start the API server at http://127.0.0.1:8000
+    mcp                          run the MCP server over stdio (for AI agents)
     script INPUT... [options]    write a script and print it
     audio INPUT... [options]     write a script, then render it to an mp3 in output/
 
@@ -132,6 +133,13 @@ def cmd_serve(args: argparse.Namespace) -> None:
     uvicorn.run("briefcast.main:app", host="127.0.0.1", port=8000, reload=args.reload)
 
 
+def cmd_mcp(args: argparse.Namespace) -> None:
+    # Imported here so other commands don't load the MCP SDK.
+    from briefcast.mcp_server import main as run_mcp_server
+
+    run_mcp_server()
+
+
 def add_briefing_options(parser: argparse.ArgumentParser) -> None:
     """Options shared by `script` and `audio`."""
     parser.add_argument(
@@ -153,6 +161,9 @@ def main() -> None:
     p_serve = sub.add_parser("serve", help="start the API dev server")
     p_serve.add_argument("--reload", action="store_true", help="restart when code changes")
     p_serve.set_defaults(func=cmd_serve)
+
+    p_mcp = sub.add_parser("mcp", help="run the MCP server over stdio (for AI agents)")
+    p_mcp.set_defaults(func=cmd_mcp)
 
     p_script = sub.add_parser("script", help="write a two-host script and print it")
     add_briefing_options(p_script)
