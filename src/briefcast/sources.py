@@ -11,6 +11,8 @@ from pathlib import Path
 import httpx
 import trafilatura
 
+from briefcast import safe_http
+
 # Cap each source at 40,000 characters (roughly 10,000 tokens, or a 15-20 page
 # article). That's far more than a 5-minute briefing can cover, and it keeps
 # several sources together well inside Gemini's context window. Longer sources
@@ -85,8 +87,13 @@ def _looks_like_path(value: str) -> bool:
 
 
 def _http_get(url: str) -> httpx.Response:
-    """Fetch a URL. Kept separate so tests can replace it with a fake."""
-    response = httpx.get(
+    """Fetch a URL. Kept separate so tests can replace it with a fake.
+
+    safe_http refuses private and local addresses (also after redirects), so
+    a caller can't make the server read localhost or the cloud metadata server.
+    """
+    response = safe_http.request(
+        "GET",
         url,
         headers={"User-Agent": USER_AGENT},
         timeout=FETCH_TIMEOUT,
@@ -142,12 +149,17 @@ def read_file(path: Path) -> list[str]:
 # --- Main function -----------------------------------------------------------
 
 
-def load_sources(inputs: list[str], allow_files: bool = True) -> list[str]:
+def load_sources(
+    inputs: list[str], allow_files: bool = True, max_total_chars: int | None = None
+) -> list[str]:
     """Turn a mix of plain text, file paths, and URLs into capped source texts.
 
     The API passes allow_files=False, so anything that isn't a URL is used as
     plain text. Otherwise a caller could send "/etc/passwd" or a path to our
     .env and have the server read it out loud.
+
+    max_total_chars (used by the API) is a limit on all sources together,
+    after fetching, so a list of long web pages can't make one huge request.
     """
     sources = []
     for value in inputs:
@@ -167,4 +179,11 @@ def load_sources(inputs: list[str], allow_files: bool = True) -> list[str]:
 
     if not sources:
         raise ValueError("No usable sources found in the inputs.")
-    return [_cap(s) for s in sources]
+    sources = [_cap(s) for s in sources]
+    total = sum(len(s) for s in sources)
+    if max_total_chars is not None and total > max_total_chars:
+        raise ValueError(
+            f"The sources add up to {total:,} characters after fetching; "
+            f"the limit is {max_total_chars:,}. Send fewer or shorter inputs."
+        )
+    return sources

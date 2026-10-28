@@ -1,0 +1,279 @@
+# Deploying Briefcast to Google Cloud Run
+
+This guide puts the Briefcast API on the internet with
+[Cloud Run](https://cloud.google.com/run), Google's service that runs a
+container for you and gives it an `https://` address. It's written for a Mac
+and uses the `gcloud` command-line tool for everything.
+
+**Read [Before you rely on it: saved files disappear](#before-you-rely-on-it-saved-files-disappear)
+first.** As built today, finished mp3s and job history are lost whenever
+Cloud Run restarts the container.
+
+What you'll end up with:
+
+- A public URL like `https://briefcast-abc123-uc.a.run.app`
+- Your two secrets (the Gemini key and your Briefcast API keys) stored in
+  Google **Secret Manager**, never shown on screen, put in a command, or saved
+  in a file
+- Your own bearer-token check guarding every `/v1` and `/files` route, plus
+  the limits from Stage 6a: no private/local URLs, at most 100,000 characters
+  per briefing, at most 10 briefings per API key per hour
+
+## 0. What it costs
+
+- **Cloud Run** has a monthly free allowance. One small instance that
+  scales to zero when nobody uses it usually stays within it or costs very
+  little, but Google needs a billing account (a card) on file anyway.
+- **Gemini** use is billed to your Gemini key, as it is locally. The free tier
+  is about 20 requests per day per model, and each briefing uses about 2.
+- **Set a budget alert** so a surprise can't grow quietly: in the Cloud
+  Console go to *Billing → Budgets & alerts → Create budget*, for example
+  $5 with emails at 50% and 100%.
+
+## 1. Install and sign in to gcloud (one time)
+
+```bash
+brew install --cask gcloud-cli
+```
+
+(On older Homebrew the cask was called `google-cloud-sdk`.) Then open a new
+Terminal window and sign in. This opens your browser:
+
+```bash
+gcloud auth login
+```
+
+## 2. Create a project
+
+A *project* is Google Cloud's folder for everything that belongs to one app.
+Project IDs are global, so add something unique (lowercase, digits, dashes):
+
+```bash
+gcloud projects create briefcast-terry-1234
+gcloud config set project briefcast-terry-1234
+```
+
+Link a billing account (Cloud Run needs one, even on the free tier). The
+easiest way is the Console: *Billing → Link a billing account* for the new
+project. Or from the terminal:
+
+```bash
+gcloud billing accounts list
+gcloud billing projects link briefcast-terry-1234 --billing-account=XXXXXX-XXXXXX-XXXXXX
+```
+
+Pick a region close to you and save it as the default, so later commands
+don't need `--region`:
+
+```bash
+gcloud config set run/region us-central1
+```
+
+Turn on the services we use (takes a minute):
+
+```bash
+gcloud services enable run.googleapis.com cloudbuild.googleapis.com artifactregistry.googleapis.com secretmanager.googleapis.com
+```
+
+## 3. Store the two secrets in Secret Manager
+
+The app reads `GEMINI_API_KEY` and `BRIEFCAST_API_KEYS` from environment
+variables only. On Cloud Run, those variables are filled in from Secret
+Manager when the container starts, so the values never appear in your shell
+history, in the image, or in the Cloud Run settings page.
+
+**The Gemini key.** `read -s` asks for it without showing what you paste and
+without saving it to your shell history (this is zsh, the Mac default):
+
+```bash
+read -rs "GEMINI_KEY?Paste your Gemini API key, then press Return: "; echo
+```
+
+```bash
+printf %s "$GEMINI_KEY" | gcloud secrets create gemini-api-key --data-file=-
+```
+
+```bash
+unset GEMINI_KEY
+```
+
+`--data-file=-` means "read the value from what's piped in", and `printf %s`
+avoids adding a newline to the end of the key.
+
+**Your Briefcast API keys.** These are the bearer tokens that callers must
+send. Let the computer make a long random one and store it directly, so you
+never have to see or copy it:
+
+```bash
+python3 -c "import secrets; print(secrets.token_urlsafe(32), end='')" | gcloud secrets create briefcast-api-keys --data-file=-
+```
+
+When you need the key (to call the API, or to give it to someone), read it
+back:
+
+```bash
+gcloud secrets versions access latest --secret=briefcast-api-keys
+```
+
+To give out more than one key later, add a new *version* holding a
+comma-separated list (`key1,key2`); the app splits on commas. New versions
+are picked up the next time you deploy.
+
+## 4. Make an identity for the app
+
+Cloud Run runs the container as a *service account* (a robot user). We make
+one just for Briefcast and allow it to read exactly these two secrets, and
+nothing else in your project:
+
+```bash
+gcloud iam service-accounts create briefcast-run --display-name="Briefcast on Cloud Run"
+```
+
+```bash
+PROJECT=$(gcloud config get-value project)
+for s in gemini-api-key briefcast-api-keys; do
+  gcloud secrets add-iam-policy-binding $s \
+    --member="serviceAccount:briefcast-run@$PROJECT.iam.gserviceaccount.com" \
+    --role="roles/secretmanager.secretAccessor"
+done
+```
+
+## 5. Deploy
+
+From the Briefcast folder:
+
+```bash
+cd ~/briefcast
+```
+
+```bash
+gcloud run deploy briefcast \
+  --source . \
+  --service-account="briefcast-run@$(gcloud config get-value project).iam.gserviceaccount.com" \
+  --set-secrets="GEMINI_API_KEY=gemini-api-key:latest,BRIEFCAST_API_KEYS=briefcast-api-keys:latest" \
+  --allow-unauthenticated \
+  --max-instances=1 \
+  --no-cpu-throttling \
+  --memory=1Gi \
+  --timeout=300
+```
+
+`--source .` uploads this folder (minus everything in `.gcloudignore`, which
+keeps your `.env` on your Mac), builds the `Dockerfile` with Cloud Build, and
+starts it. The first run asks to create an Artifact Registry repository for
+the image; say yes. Building takes a few minutes.
+
+What the options mean, and why they matter here:
+
+| Option | Why |
+| --- | --- |
+| `--allow-unauthenticated` | Lets the internet *reach* the app. That's what we want: Briefcast checks its own bearer tokens on every `/v1` and `/files` request. Only `/health` is open. |
+| `--max-instances=1` | **Required.** The job queue lives in one process's memory, and SQLite is a file inside one container. A second instance would have its own separate queue, database, and rate-limit counts. |
+| `--no-cpu-throttling` | **Required.** By default Cloud Run only gives the container CPU while it's answering a request. Briefcast answers `202` immediately and does the work afterwards in a background thread, which would otherwise freeze. This switches to instance-based billing: you pay while the instance is up (it still scales to zero after a while with no traffic). |
+| `--memory=1Gi` | Room for ffmpeg, plus the saved files, which live in memory on Cloud Run (see below). |
+| `--timeout=300` | Matches the app's 5-minute cap per briefing. |
+
+## 6. Tell the app its public address
+
+The deploy prints a *Service URL*. The app needs it in `PUBLIC_BASE_URL` so
+the `audio_url` in each job points there instead of `http://127.0.0.1:8000`:
+
+```bash
+URL=$(gcloud run services describe briefcast --format='value(status.url)')
+echo $URL
+```
+
+```bash
+gcloud run services update briefcast --update-env-vars="PUBLIC_BASE_URL=$URL"
+```
+
+## 7. Try it
+
+```bash
+curl $URL/health
+```
+
+```bash
+KEY=$(gcloud secrets versions access latest --secret=briefcast-api-keys | cut -d, -f1)
+curl -X POST $URL/v1/briefings \
+  -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{"inputs": ["https://en.wikipedia.org/wiki/Heat_pump"], "minutes": 2}'
+```
+
+That returns an `id`. Check on it (it takes 1-2 minutes) and, once
+`status` is `done`, download the mp3 from the `audio_url`:
+
+```bash
+curl -H "Authorization: Bearer $KEY" $URL/v1/briefings/PASTE_THE_ID
+```
+
+```bash
+curl -H "Authorization: Bearer $KEY" -o briefing.mp3 $URL/files/PASTE_THE_ID.mp3
+```
+
+Logs (the job started/done/failed lines) are in the Console under *Cloud Run →
+briefcast → Logs*, or:
+
+```bash
+gcloud run services logs read briefcast --limit=50
+```
+
+**Updating:** after changing code, run the same `gcloud run deploy` command
+from step 5 again. Settings you added with `update` (like `PUBLIC_BASE_URL`)
+are kept.
+
+**Changing limits:** they're ordinary settings, e.g.
+
+```bash
+gcloud run services update briefcast --update-env-vars="RATE_LIMIT_PER_HOUR=20,MAX_INPUT_CHARS=50000"
+```
+
+## Before you rely on it: saved files disappear
+
+Cloud Run containers have no lasting disk. Anything the app writes, meaning
+the mp3s in `output/` and the SQLite database in `data/`, lives **in the
+container's memory** and is **gone when the container stops**. Cloud Run
+stops it when nobody has used it for a while (scale to zero), on every
+deploy, and occasionally for maintenance. After that:
+
+- Old job ids give `404` and their mp3s are gone.
+- Job history and the hourly rate-limit counts start from zero.
+- Saved files also use up the container's memory (about 2 MB per 3-minute mp3).
+
+Jobs still work fine while the container is up, so a caller who downloads the
+mp3 soon after it's done won't notice. But it isn't a place to keep things.
+
+### The options
+
+| Option | Effort | Cost | Keeps mp3s | Keeps job history |
+| --- | --- | --- | --- | --- |
+| **A. Do nothing** (today) | none | free | until restart | until restart |
+| **B. Mount a Cloud Storage bucket as `output/`** | settings only, no code | pennies (storage is ~$0.02 per GB per month) | yes | no |
+| **C. B + Litestream copying SQLite to the bucket** | small: change the start command, add a config file | pennies | yes | yes |
+| **D. Move jobs to Firestore or Cloud SQL** | real code changes | Firestore: free tier; Cloud SQL: about $10+/month | yes | yes |
+
+**Recommendation: B now, C when job history matters.**
+
+**B** is the simplest and cheapest real fix. Cloud Run can mount a Cloud
+Storage bucket as a folder (*Cloud Storage FUSE*), so the app keeps writing
+mp3s to a folder exactly as today, and they land in the bucket. No code
+changes, just a bucket, a permission, and three options on deploy
+(`--add-volume`, `--add-volume-mount`, and `OUTPUT_DIR` pointing at the mount).
+The catch: the SQLite job records still reset on restart, and `/files/{id}.mp3`
+looks the job up in SQLite first. So after a restart the mp3 is safe in the
+bucket (you can get it from the Console), but not through the API for that
+old job id.
+
+**Don't put the SQLite file itself on the bucket mount.** Cloud Storage isn't
+a real disk: it has no file locking and rewrites the whole file on every
+change, which can corrupt a database.
+
+**C** fixes job history too: [Litestream](https://litestream.io) is a small
+program that runs next to the app, streams every SQLite change to the bucket,
+and restores the database when a new container starts. SQLite stays SQLite,
+and our code doesn't change. This only works with one instance, which we
+already require.
+
+**D** is what you'd do to run more than one instance or for heavy traffic.
+For a personal or small-team API, it's more moving parts than Briefcast needs
+right now.

@@ -16,7 +16,7 @@ import time
 
 import httpx
 
-from briefcast import db
+from briefcast import db, safe_http
 from briefcast.audio import render_audio
 from briefcast.config import settings
 from briefcast.gemini import run_with_time_limit
@@ -40,6 +40,7 @@ def job_view(job: dict) -> dict:
     """
     request = job["request"]
     done = job["status"] == "done"
+    base_url = settings.public_base_url.rstrip("/")  # "https://x/" and "https://x" both work
     return {
         "id": job["id"],
         "status": job["status"],
@@ -49,7 +50,7 @@ def job_view(job: dict) -> dict:
         "title": job["script"]["title"] if job["script"] else None,
         "script": job["script"],
         "duration_seconds": job["duration_seconds"],
-        "audio_url": f"{settings.public_base_url}/files/{job['id']}.mp3" if done else None,
+        "audio_url": f"{base_url}/files/{job['id']}.mp3" if done else None,
         "error": job["error"],
         "created_at": job["created_at"],
         "updated_at": job["updated_at"],
@@ -58,7 +59,9 @@ def job_view(job: dict) -> dict:
 
 def generate(request: dict, mp3_path: str) -> dict:
     """The actual work: sources -> script -> mp3. Same steps as `briefcast audio`."""
-    sources = load_sources(request["inputs"], allow_files=False)
+    sources = load_sources(
+        request["inputs"], allow_files=False, max_total_chars=settings.max_input_chars
+    )
     script = write_script(
         sources, minutes=request["minutes"], mode=request["mode"], focus=request.get("focus")
     )
@@ -104,8 +107,12 @@ def run_job(job_id: str) -> None:
 
 
 def _post(url: str, payload: dict) -> httpx.Response:
-    """Send one webhook request. Kept separate so tests can replace it."""
-    return httpx.post(url, json=payload, timeout=WEBHOOK_TIMEOUT)
+    """Send one webhook request. Kept separate so tests can replace it.
+
+    Goes through safe_http so a webhook can't be aimed at a private address.
+    Redirects aren't followed (a 3xx counts as a failure).
+    """
+    return safe_http.request("POST", url, json=payload, timeout=WEBHOOK_TIMEOUT)
 
 
 def send_webhook(url: str, payload: dict) -> bool:

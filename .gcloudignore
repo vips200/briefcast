@@ -1,0 +1,16 @@
+# Files `gcloud run deploy --source .` must NOT upload to Google Cloud Build.
+# Without this file gcloud would fall back to .gitignore; listing things here
+# makes sure your .env (with your real keys) never leaves your Mac.
+.gcloudignore
+.env
+.env.*
+!.env.example
+output/
+data/
+.git/
+.venv/
+**/__pycache__/
+.pytest_cache/
+.ruff_cache/
+.DS_Store
+.claude/

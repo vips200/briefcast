@@ -12,6 +12,7 @@ uv run briefcast audio samples/heat_pumps.txt --minutes 3
 ```
 
 See [CLAUDE.md](CLAUDE.md) for the full guide (CLI, web API, configuration).
+To host the API on Google Cloud Run, follow [DEPLOY.md](DEPLOY.md).
 
 ## Use Briefcast from Claude / Cursor
 

@@ -50,9 +50,19 @@ class Settings(BaseSettings):
     # allowing everyone).
     briefcast_api_keys: str = ""
 
-    # Used to build the full audio_url in job JSON (and in webhooks, where
-    # there's no incoming request to take the address from).
+    # The address people use to reach the API, used to build the full
+    # audio_url in job JSON (and in webhooks, where there's no incoming
+    # request to take the address from). When hosted, set it to the public
+    # URL, e.g. https://briefcast-abc123-uc.a.run.app
     public_base_url: str = "http://127.0.0.1:8000"
+
+    # Abuse limits for the API (the CLI and MCP server run locally and skip them).
+    # Most characters one briefing may use: checked on the request's inputs,
+    # and again after URLs are fetched (each page can add up to 40,000).
+    max_input_chars: int = 100_000
+    # Briefings each API key may create per rolling hour. 0 turns it off.
+    # Each one costs Gemini requests, so this protects your quota and bill.
+    rate_limit_per_hour: int = 10
 
     @property
     def api_keys(self) -> list[str]:

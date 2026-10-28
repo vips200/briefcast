@@ -107,6 +107,20 @@ def find_by_idempotency_key(owner: str, key: str) -> dict | None:
     return _to_dict(row)
 
 
+def job_times_since(owner: str, since: str) -> list[str]:
+    """created_at of this owner's jobs created at or after `since`, oldest first.
+
+    Used for the rate limit. Timestamps are all ISO strings in UTC, so
+    comparing them as text gives the right order.
+    """
+    with closing(connect()) as conn:
+        rows = conn.execute(
+            "SELECT created_at FROM jobs WHERE owner = ? AND created_at >= ? ORDER BY created_at",
+            (owner, since),
+        ).fetchall()
+    return [r["created_at"] for r in rows]
+
+
 def update_job(job_id: str, **fields) -> None:
     """Set some columns, e.g. update_job(id, status="done", duration_seconds=12.3)."""
     if "script" in fields and fields["script"] is not None:

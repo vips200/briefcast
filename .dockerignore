@@ -1,0 +1,22 @@
+# Keep secrets, generated files, and local clutter out of the Docker image.
+.env
+.env.*
+!.env.example
+output/
+data/
+.git/
+.gitignore
+.venv/
+tests/
+samples/
+**/__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+.DS_Store
+.vscode/
+.idea/
+.claude/

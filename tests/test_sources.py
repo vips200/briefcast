@@ -82,11 +82,12 @@ def test_unsupported_content_type(monkeypatch):
 def test_real_fetch_sends_browser_user_agent_and_timeout(monkeypatch):
     seen = {}
 
-    def fake_httpx_get(url, **kwargs):
+    def fake_request(method, url, **kwargs):
         seen.update(kwargs)
-        return httpx.Response(200, text="ok", request=httpx.Request("GET", url))
+        return httpx.Response(200, text="ok", request=httpx.Request(method, url))
 
-    monkeypatch.setattr(sources.httpx, "get", fake_httpx_get)
+    # _http_get goes through safe_http, which blocks private addresses.
+    monkeypatch.setattr(sources.safe_http, "request", fake_request)
     sources._http_get("https://example.com")
 
     assert "Mozilla" in seen["headers"]["User-Agent"]
@@ -169,3 +170,19 @@ def test_split_sources_on_separator_lines():
 
 def test_split_sources_ignores_empty_chunks():
     assert sources.split_sources("---\nonly one\n---\n") == ["only one"]
+
+
+def test_private_url_is_refused_before_anything_is_fetched(monkeypatch):
+    # Real _http_get, fake DNS: the name resolves to the cloud metadata address.
+    monkeypatch.setattr(sources.safe_http, "_resolve", lambda host, port: ["169.254.169.254"])
+    with pytest.raises(sources.safe_http.BlockedURL):
+        sources.load_sources(["http://metadata.example/computeMetadata/v1/"])
+
+
+def test_total_size_limit_applies_after_fetching(monkeypatch):
+    monkeypatch.setattr(sources, "_http_get", fake_get("x" * 30_000, "text/plain"))
+    urls = ["https://a.example.com", "https://b.example.com"]
+
+    assert len(sources.load_sources(urls, max_total_chars=100_000)) == 2
+    with pytest.raises(ValueError, match="the limit is 50,000"):
+        sources.load_sources(urls, max_total_chars=50_000)

@@ -298,3 +298,83 @@ def test_webhook_retry_can_succeed(monkeypatch):
 
     monkeypatch.setattr(jobs, "_post", flaky_post)
     assert jobs.send_webhook("https://example.com/hook", {"id": "x"}) is True
+
+
+# --- Limits ------------------------------------------------------------------
+
+
+def test_oversized_inputs_are_rejected_with_413(client, calls, monkeypatch):
+    monkeypatch.setattr(settings, "max_input_chars", 1_000)
+    body = {"inputs": ["a" * 600, "b" * 600], "minutes": 1}
+
+    r = client.post("/v1/briefings", json=body, headers=AUTH)
+
+    assert r.status_code == 413
+    assert "1,000" in r.json()["detail"]
+    assert calls["script"] == 0
+
+
+def test_rate_limit_per_api_key(client, monkeypatch):
+    monkeypatch.setattr(settings, "rate_limit_per_hour", 2)
+    for _ in range(2):
+        assert client.post("/v1/briefings", json=BODY, headers=AUTH).status_code == 202
+
+    r = client.post("/v1/briefings", json=BODY, headers=AUTH)
+    assert r.status_code == 429
+    assert 0 < int(r.headers["Retry-After"]) <= 3600
+
+    # Another key has its own allowance.
+    other = {"Authorization": f"Bearer {OTHER_KEY}"}
+    assert client.post("/v1/briefings", json=BODY, headers=other).status_code == 202
+
+
+def test_rate_limit_only_counts_the_last_hour(client, monkeypatch):
+    monkeypatch.setattr(settings, "rate_limit_per_hour", 1)
+    job_id = client.post("/v1/briefings", json=BODY, headers=AUTH).json()["id"]
+    wait_for(client, job_id)
+    # Pretend that job was made long ago.
+    db.update_job(job_id, created_at="2000-01-01T00:00:00+00:00")
+
+    assert client.post("/v1/briefings", json=BODY, headers=AUTH).status_code == 202
+
+
+def test_repeating_an_idempotent_request_is_not_rate_limited(client, monkeypatch):
+    monkeypatch.setattr(settings, "rate_limit_per_hour", 1)
+    headers = {**AUTH, "Idempotency-Key": "same"}
+    first = client.post("/v1/briefings", json=BODY, headers=headers)
+    again = client.post("/v1/briefings", json=BODY, headers=headers)
+
+    assert (first.status_code, again.status_code) == (202, 200)
+    assert again.json()["id"] == first.json()["id"]
+
+
+def test_rate_limit_zero_turns_it_off(client, monkeypatch):
+    monkeypatch.setattr(settings, "rate_limit_per_hour", 0)
+    for _ in range(12):
+        assert client.post("/v1/briefings", json=BODY, headers=AUTH).status_code == 202
+
+
+def test_audio_url_uses_the_public_base_url(client, monkeypatch):
+    monkeypatch.setattr(settings, "public_base_url", "https://briefcast.example.run.app/")
+    job_id = client.post("/v1/briefings", json=BODY, headers=AUTH).json()["id"]
+    job = wait_for(client, job_id)
+    assert job["audio_url"] == f"https://briefcast.example.run.app/files/{job_id}.mp3"
+
+
+def test_api_jobs_apply_the_size_limit_after_fetching(client, calls, monkeypatch):
+    from briefcast import sources
+
+    monkeypatch.setattr(settings, "max_input_chars", 5_000)
+    page = httpx.Response(
+        200, text="x" * 4_000, headers={"content-type": "text/plain"},
+        request=httpx.Request("GET", "https://a.example.com"),
+    )  # fmt: skip
+    monkeypatch.setattr(sources, "_http_get", lambda url: page)
+    body = {"inputs": ["https://a.example.com", "https://b.example.com"], "minutes": 1}
+
+    job_id = client.post("/v1/briefings", json=body, headers=AUTH).json()["id"]
+    job = wait_for(client, job_id)
+
+    assert job["status"] == "failed"
+    assert "the limit is 5,000" in job["error"]
+    assert calls["script"] == 0

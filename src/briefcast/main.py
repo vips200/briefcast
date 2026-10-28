@@ -13,6 +13,7 @@ is one of BRIEFCAST_API_KEYS in .env.
 import logging
 import secrets
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -77,6 +78,37 @@ def require_api_key(
 Owner = Annotated[str, Depends(require_api_key)]
 
 
+# --- Rate limit --------------------------------------------------------------
+
+RATE_WINDOW = timedelta(hours=1)
+
+
+def check_rate_limit(owner: str) -> None:
+    """Refuse with 429 if this caller already made rate_limit_per_hour briefings
+    in the last hour.
+
+    The jobs table already records who made each job and when, so counting
+    rows is all we need: no extra storage, and it survives restarts. (Two
+    requests at the exact same moment could both squeeze in; that's fine.)
+    """
+    limit = settings.rate_limit_per_hour
+    if limit <= 0:
+        return  # turned off
+    now = datetime.now(UTC)
+    since = (now - RATE_WINDOW).isoformat(timespec="seconds")
+    times = db.job_times_since(owner, since)
+    if len(times) >= limit:
+        # The window frees up a slot when the oldest job in it turns an hour old.
+        frees_up = datetime.fromisoformat(times[0]) + RATE_WINDOW
+        retry_after = max(1, int((frees_up - now).total_seconds()) + 1)
+        raise HTTPException(
+            status_code=429,
+            detail=f"Rate limit: at most {limit} briefings per hour. Try again in "
+            f"about {-(-retry_after // 60)} minute(s).",
+            headers={"Retry-After": str(retry_after)},
+        )
+
+
 # --- Endpoints ---------------------------------------------------------------
 
 
@@ -107,6 +139,20 @@ def create_briefing(
     """Queue a briefing. Send an Idempotency-Key header to make retries safe:
     the same key (from the same API key) returns the existing job instead of
     paying for a second run."""
+    size = sum(len(i) for i in body.inputs) + len(body.focus or "")
+    if size > settings.max_input_chars:
+        raise HTTPException(
+            status_code=413,
+            detail=f"Inputs are {size:,} characters; the limit is {settings.max_input_chars:,}.",
+        )
+
+    # A repeat of an earlier request is answered before the rate limit, since
+    # it costs nothing: we just return the job that already exists.
+    if idempotency_key and (job := db.find_by_idempotency_key(owner, idempotency_key)):
+        response.status_code = 200
+        return jobs.job_view(job)
+    check_rate_limit(owner)
+
     request = body.model_dump(mode="json")  # mode="json" turns HttpUrl into a plain string
     job, created = db.create_job(owner, request, idempotency_key)
     if not created:
