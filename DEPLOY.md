@@ -182,7 +182,7 @@ gcloud run deploy briefcast \
   --execution-environment=gen2 \
   --add-volume="name=output,type=cloud-storage,bucket=briefcast-audio-$(gcloud config get-value project),mount-options=uid=1000;gid=1000" \
   --add-volume-mount="volume=output,mount-path=/mnt/output" \
-  --set-env-vars="OUTPUT_DIR=/mnt/output"
+  --update-env-vars="OUTPUT_DIR=/mnt/output"
 ```
 
 `--source .` uploads this folder (minus everything in `.gcloudignore`, which
@@ -201,7 +201,7 @@ What the options mean, and why they matter here:
 | `--timeout=300` | Matches the app's 5-minute cap per briefing. |
 | `--execution-environment=gen2` | Needed for mounting a bucket. |
 | `--add-volume`, `--add-volume-mount` | Mount the bucket as the folder `/mnt/output`. `uid=1000;gid=1000` makes it writable by the app's non-root user (from the Dockerfile). |
-| `--set-env-vars=OUTPUT_DIR=/mnt/output` | Tells the app to save mp3s there. |
+| `--update-env-vars=OUTPUT_DIR=/mnt/output` | Tells the app to save mp3s there. `update` adds to the existing settings; `--set-env-vars` would replace them all and wipe `PUBLIC_BASE_URL`. |
 
 ## 6. Tell the app its public address
 
@@ -252,9 +252,12 @@ briefcast → Logs*, or:
 gcloud run services logs read briefcast --limit=50
 ```
 
-**Updating:** after changing code, run the same `gcloud run deploy` command
-from step 5 again. Settings you added with `update` (like `PUBLIC_BASE_URL`)
-are kept.
+**Updating:** after changing code, redeploy just the code. Every setting
+(secrets, the bucket mount, `PUBLIC_BASE_URL`, limits) is kept:
+
+```bash
+gcloud run deploy briefcast --source .
+```
 
 **Changing limits:** they're ordinary settings, e.g.
 
