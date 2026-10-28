@@ -1,7 +1,7 @@
 """Command-line interface: `uv run briefcast <command>`.
 
 Commands:
-    serve                        start the API dev server
+    serve [--reload]             start the API server at http://127.0.0.1:8000
     script INPUT... [options]    write a script and print it
     audio INPUT... [options]     write a script, then render it to an mp3 in output/
 
@@ -127,7 +127,9 @@ def _audio(args: argparse.Namespace, started: float) -> None:
 def cmd_serve(args: argparse.Namespace) -> None:
     import uvicorn
 
-    uvicorn.run("briefcast.main:app", reload=True)
+    # No auto-reload by default: a reload restarts the server, which would
+    # mark any running job as failed. Use --reload while editing code.
+    uvicorn.run("briefcast.main:app", host="127.0.0.1", port=8000, reload=args.reload)
 
 
 def add_briefing_options(parser: argparse.ArgumentParser) -> None:
@@ -149,6 +151,7 @@ def main() -> None:
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_serve = sub.add_parser("serve", help="start the API dev server")
+    p_serve.add_argument("--reload", action="store_true", help="restart when code changes")
     p_serve.set_defaults(func=cmd_serve)
 
     p_script = sub.add_parser("script", help="write a two-host script and print it")

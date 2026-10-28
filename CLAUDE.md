@@ -3,10 +3,9 @@
 An API that turns text, URLs, or agent logs into a short two-host podcast-style
 audio briefing (mp3) that cites its sources.
 
-**Status:** Stages 1–3 done: script writing (`script.py`), audio (`audio.py`),
-and input loading from text/files/URLs plus an agent-log recap mode
-(`sources.py`). All CLI only. The API has only `GET /health` so far. Not built
-yet: SQLite storage, API endpoints.
+**Status:** Stages 1–4 done: script writing (`script.py`), audio (`audio.py`),
+input loading from text/files/URLs plus an agent-log recap mode (`sources.py`),
+and a FastAPI job API with SQLite storage (`main.py`, `jobs.py`, `db.py`).
 
 ## How it will work (planned pipeline)
 
@@ -14,7 +13,7 @@ yet: SQLite storage, API endpoints.
 2. **Script** ✅: Gemini writes a short two-host dialogue, with each claim tied to a source.
 3. **Audio** ✅: Gemini multi-speaker TTS voices both hosts (chunked if the script is long).
 4. **Cleanup** ✅: ffmpeg trims silence, normalizes loudness and encodes the result to mp3.
-5. **Store**: SQLite records each briefing (inputs, script, sources, audio path).
+5. **Store** ✅: SQLite records each briefing job (request, status, script, audio path).
 
 ## Gemini models and API
 
@@ -87,6 +86,37 @@ Every Gemini call goes through these helpers. **Don't call the SDK without them.
   goal, the steps, what worked, what failed, and ends on what needs a human's
   attention. Code, commands, stack traces and paths are paraphrased, never read out.
 
+## Web API (Stage 4)
+
+`uv run briefcast serve` starts it at http://127.0.0.1:8000 (add `--reload`
+while editing code; it's off by default because a reload marks running jobs failed).
+
+- `POST /v1/briefings` with `{inputs, mode, minutes (1-15), focus?, webhook_url?}`
+  stores a queued job and returns **202** `{id, status: "queued"}` at once.
+- `GET /v1/briefings/{id}` returns status (`queued`/`running`/`done`/`failed`),
+  title, script, `duration_seconds`, `error`, and `audio_url` when done.
+- `GET /files/{id}.mp3` serves the audio. `GET /health` returns `{"ok": true}`.
+- **Auth**: every `/v1` and `/files` route needs `Authorization: Bearer <key>`,
+  with keys from `BRIEFCAST_API_KEYS` (comma separated). No keys set = everyone
+  gets 401. Callers only see their own jobs (others' ids give 404). The DB
+  stores a sha256 of the token (`owner`), never the token.
+- **Inputs are text or URLs only**: the API calls `load_sources(...,
+  allow_files=False)`, so a path like `.env` is treated as text, never read.
+- **Idempotency**: an `Idempotency-Key` header is unique per caller (a SQLite
+  UNIQUE constraint). A repeat returns the existing job with **200** instead of
+  paying Gemini again.
+- **Queue** (`jobs.py`): one worker thread runs one job at a time, under the
+  same `RUN_TIME_LIMIT_SECONDS` cap and model fallback as the CLI. mp3s go to
+  `output/<job id>.mp3`.
+- **Restart**: at startup, jobs left `running` are marked `failed` (not rerun,
+  since they may have spent credits) and `queued` jobs are queued again.
+- **Webhooks**: when a job ends, its JSON is POSTed to `webhook_url` in a
+  separate thread (10s timeout, one retry, failures only logged).
+- Logging: only the `briefcast` logger is set to INFO. Never set the root
+  logger or the SDK to DEBUG, and never log tokens or webhook URLs.
+- Tests fake `jobs.write_script` and `jobs.render_audio` and point the DB and
+  output folder at `tmp_path`.
+
 ## Sources (Stage 3)
 
 `load_sources(inputs)` turns a mix of inputs into a list of source strings:
@@ -148,8 +178,10 @@ briefcast/
 │   ├── __init__.py      # package version
 │   ├── config.py        # Settings class, reads .env
 │   ├── cli.py           # `briefcast` command (serve, script, audio)
+│   ├── db.py            # Stage 5: SQLite job storage
 │   ├── gemini.py        # shared Gemini client, retries, timeout, model fallback
-│   ├── main.py          # FastAPI app
+│   ├── jobs.py          # background worker queue, webhooks
+│   ├── main.py          # FastAPI app: endpoints and bearer auth
 │   ├── script.py        # Stage 1: sources -> two-host script via Gemini
 │   ├── audio.py         # Stage 2: script -> mp3 via Gemini TTS + ffmpeg
 │   └── sources.py       # Stage 3: text / files / URLs -> source texts
@@ -175,7 +207,7 @@ cp .env.example .env     # then put your GEMINI_API_KEY in .env
 ## Running
 
 ```bash
-uv run briefcast serve                                # dev server at http://127.0.0.1:8000
+uv run briefcast serve                                # API server at http://127.0.0.1:8000
 uv run briefcast script samples/heat_pumps.txt --minutes 3   # print a script
 uv run briefcast script FILE --focus "costs" --json  # optional angle, raw JSON output
 uv run briefcast audio samples/heat_pumps.txt --minutes 3    # script + mp3 into output/

@@ -1,0 +1,143 @@
+"""Stage 5: store briefing jobs in SQLite (Python's built-in sqlite3).
+
+Each function opens its own short-lived connection. That keeps things simple
+and safe across threads: the web server and the background worker never share
+a connection object.
+
+The database file (settings.database_path) and its folder are created on first use.
+"""
+
+import hashlib
+import json
+import sqlite3
+import uuid
+from contextlib import closing
+from datetime import UTC, datetime
+
+from briefcast.config import settings
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS jobs (
+    id               TEXT PRIMARY KEY,
+    -- sha256 of the caller's bearer token, so we never store the token itself
+    owner            TEXT NOT NULL,
+    idempotency_key  TEXT,
+    status           TEXT NOT NULL,     -- queued / running / done / failed
+    request          TEXT NOT NULL,     -- the POST body, as JSON
+    script           TEXT,              -- the finished script, as JSON
+    duration_seconds REAL,
+    audio_path       TEXT,
+    error            TEXT,
+    created_at       TEXT NOT NULL,
+    updated_at       TEXT NOT NULL,
+    -- One job per (caller, Idempotency-Key). SQLite allows many NULLs here,
+    -- so requests without the header never clash.
+    UNIQUE (owner, idempotency_key)
+)
+"""
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def owner_id(api_key: str) -> str:
+    """A stable id for a caller that doesn't reveal their token."""
+    return hashlib.sha256(api_key.encode()).hexdigest()
+
+
+def connect() -> sqlite3.Connection:
+    settings.database_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(settings.database_path)
+    conn.row_factory = sqlite3.Row  # rows act like dicts: row["status"]
+    return conn
+
+
+def init() -> None:
+    with closing(connect()) as conn, conn:
+        conn.execute(SCHEMA)
+
+
+def _to_dict(row: sqlite3.Row | None) -> dict | None:
+    if row is None:
+        return None
+    job = dict(row)
+    job["request"] = json.loads(job["request"])
+    job["script"] = json.loads(job["script"]) if job["script"] else None
+    return job
+
+
+def create_job(owner: str, request: dict, idempotency_key: str | None = None) -> tuple[dict, bool]:
+    """Insert a queued job. Returns (job, created).
+
+    If this owner already used idempotency_key, nothing is inserted and the
+    existing job comes back with created=False.
+    """
+    job_id = uuid.uuid4().hex
+    now = _now()
+    try:
+        with closing(connect()) as conn, conn:
+            conn.execute(
+                "INSERT INTO jobs (id, owner, idempotency_key, status, request, created_at,"
+                " updated_at) VALUES (?, ?, ?, 'queued', ?, ?, ?)",
+                (job_id, owner, idempotency_key, json.dumps(request), now, now),
+            )
+    except sqlite3.IntegrityError:
+        # The UNIQUE constraint caught a repeat. Checking first and inserting
+        # second would leave a gap where two identical requests both get in.
+        return find_by_idempotency_key(owner, idempotency_key), False
+    return get_job(job_id), True
+
+
+def get_job(job_id: str, owner: str | None = None) -> dict | None:
+    """Fetch a job by id. With owner, only return it if that caller created it."""
+    sql, params = "SELECT * FROM jobs WHERE id = ?", [job_id]
+    if owner is not None:
+        sql += " AND owner = ?"
+        params.append(owner)
+    with closing(connect()) as conn:
+        return _to_dict(conn.execute(sql, params).fetchone())
+
+
+def find_by_idempotency_key(owner: str, key: str) -> dict | None:
+    with closing(connect()) as conn:
+        row = conn.execute(
+            "SELECT * FROM jobs WHERE owner = ? AND idempotency_key = ?", (owner, key)
+        ).fetchone()
+    return _to_dict(row)
+
+
+def update_job(job_id: str, **fields) -> None:
+    """Set some columns, e.g. update_job(id, status="done", duration_seconds=12.3)."""
+    if "script" in fields and fields["script"] is not None:
+        fields["script"] = json.dumps(fields["script"], ensure_ascii=False)
+    fields["updated_at"] = _now()
+    # Column names come from our own code, never from the request, so
+    # building this part of the SQL with an f-string is safe.
+    assignments = ", ".join(f"{name} = ?" for name in fields)
+    with closing(connect()) as conn, conn:
+        conn.execute(f"UPDATE jobs SET {assignments} WHERE id = ?", [*fields.values(), job_id])
+
+
+def fail_interrupted_jobs() -> list[str]:
+    """Mark jobs left "running" by a previous server process as failed.
+
+    A job can only be running inside a live server, so at startup any
+    "running" row is a leftover from a crash or restart. Returns their ids.
+    """
+    with closing(connect()) as conn, conn:
+        ids = [r["id"] for r in conn.execute("SELECT id FROM jobs WHERE status = 'running'")]
+        conn.execute(
+            "UPDATE jobs SET status = 'failed', error = ?, updated_at = ? WHERE status = 'running'",
+            ("The server restarted while this job was running.", _now()),
+        )
+    return ids
+
+
+def queued_job_ids() -> list[str]:
+    """Jobs still waiting their turn, oldest first."""
+    with closing(connect()) as conn:
+        rows = conn.execute(
+            "SELECT id FROM jobs WHERE status = 'queued' ORDER BY created_at, rowid"
+        )
+        return [r["id"] for r in rows]

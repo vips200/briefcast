@@ -142,12 +142,20 @@ def read_file(path: Path) -> list[str]:
 # --- Main function -----------------------------------------------------------
 
 
-def load_sources(inputs: list[str]) -> list[str]:
-    """Turn a mix of plain text, file paths, and URLs into capped source texts."""
+def load_sources(inputs: list[str], allow_files: bool = True) -> list[str]:
+    """Turn a mix of plain text, file paths, and URLs into capped source texts.
+
+    The API passes allow_files=False, so anything that isn't a URL is used as
+    plain text. Otherwise a caller could send "/etc/passwd" or a path to our
+    .env and have the server read it out loud.
+    """
     sources = []
     for value in inputs:
         if is_url(value):
             sources.append(fetch_url(value))
+        elif not allow_files:
+            if value.strip():
+                sources.append(value.strip())
         elif is_file(value):
             sources.extend(read_file(Path(value)))
         elif _looks_like_path(value):

@@ -45,6 +45,20 @@ class Settings(BaseSettings):
     output_dir: Path = Path("output")
     database_path: Path = Path("data/briefcast.db")
 
+    # Bearer tokens allowed to call the API, comma separated. Empty means no
+    # one can call /v1 or /files (the API refuses everyone rather than
+    # allowing everyone).
+    briefcast_api_keys: str = ""
+
+    # Used to build the full audio_url in job JSON (and in webhooks, where
+    # there's no incoming request to take the address from).
+    public_base_url: str = "http://127.0.0.1:8000"
+
+    @property
+    def api_keys(self) -> list[str]:
+        """BRIEFCAST_API_KEYS split into a list, ignoring blanks and spaces."""
+        return [k.strip() for k in self.briefcast_api_keys.split(",") if k.strip()]
+
 
 # A single shared instance. Import it with: from briefcast.config import settings
 settings = Settings()
