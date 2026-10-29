@@ -40,6 +40,8 @@ def calls(monkeypatch, tmp_path):
     monkeypatch.setattr(settings, "output_dir", tmp_path / "output")
     monkeypatch.setattr(settings, "briefcast_api_keys", f"{KEY}, {OTHER_KEY}")
     monkeypatch.setattr(settings, "public_base_url", "http://testserver")
+    # These tests make many jobs; the free episode limit is tested in test_billing.py.
+    monkeypatch.setattr(settings, "free_episodes", 0)
     counts = {"script": 0, "audio": 0, "sources": None, "project": None}
 
     def fake_write_script(sources, minutes, mode, focus, project=None):

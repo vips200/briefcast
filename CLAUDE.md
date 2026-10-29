@@ -11,7 +11,8 @@ SSRF guard (`safe_http.py`), API size and rate limits, Dockerfile, and
 `DEPLOY.md` for Google Cloud Run (deployed in us-east1, live at
 https://briefcast.dev through a Cloud Run domain mapping, DEPLOY.md step 8). Stage 7: a private
 podcast feed per API key (`feed.py`). Landing page at `/` with a sample
-episode and an email waitlist.
+episode and an email waitlist. Billing (`billing.py`, Stripe, built in test
+mode, not deployed yet): 5 free episodes per API key, then $7/month.
 
 ## How it will work (planned pipeline)
 
@@ -217,6 +218,40 @@ while editing code; it's off by default because a reload marks running jobs fail
   `sqlite3 data/briefcast.db "SELECT * FROM waitlist"` (on Cloud Run the
   database lives in Litestream's backup).
 
+## Billing (`billing.py`, Stripe)
+
+- A user is an API key, known only by its hash (`owner`), so self-serve
+  sign-up can hand out keys later without touching billing.
+- **Limit**: `POST /v1/briefings` answers **402** once a free owner has
+  `FREE_EPISODES` (5, 0 = off) episodes: `db.episode_count` counts done,
+  queued and running jobs (not failed). Checked after the idempotency
+  repeat and before the rate limit. `BILLING_EXEMPT_KEYS` = sha256 hashes
+  of unlimited keys (the owner's own).
+- **Paid** = subscription status `active`, `trialing` or `past_due` (grace
+  while Stripe retries a failed card). State lives in the `accounts` table
+  (owner, Stripe customer, subscription, status); no row = free.
+- `GET /v1/account` (plan, episodes used/left), `POST /v1/billing/checkout`
+  (Stripe Checkout in subscription mode, `client_reference_id` and
+  subscription metadata = owner hash, never the key), `POST
+  /v1/billing/portal` (Customer Portal; 404 before subscribing),
+  `GET /billing/success` and `/billing/cancelled` pages.
+- **Webhook** `POST /stripe/webhook` (no bearer): the `Stripe-Signature`
+  is checked against `STRIPE_WEBHOOK_SECRET` on the raw body (400 if bad).
+  Handles `checkout.session.completed`, `customer.subscription.*`,
+  `invoice.paid`, `invoice.payment_failed`. It always re-fetches the
+  subscription from Stripe (events arrive out of order), ignores an old
+  subscription ending while a newer one is paid, and stores handled event
+  ids in `stripe_events` only after success (so a 500 lets Stripe retry).
+- Settings: `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` (secrets: `.env`
+  locally, Secret Manager on Cloud Run), `STRIPE_PRICE_ID`. Test vs live =
+  only these values. Startup logs `Stripe mode: test|live|off` (from the
+  key prefix). Never log keys; Stripe errors are logged by type only.
+- MCP remote mode: a 402 makes the tool fetch `/v1/billing/checkout` with
+  its own key and return "Subscribe ... ($7/month): <link>".
+- Tests (`test_billing.py`) fake `billing._create_checkout_session`,
+  `_create_portal_session` and `_get_subscription`, and sign webhook
+  payloads themselves. `test_api.py` sets `free_episodes` to 0.
+
 ## MCP server (Stage 5)
 
 `uv run briefcast mcp` runs an MCP server over stdio (`mcp_server.py`), built on
@@ -317,6 +352,7 @@ the official `mcp` SDK. In mcp 2.x, FastMCP is called `MCPServer`
 - **FastAPI** + **uvicorn** for the HTTP API
 - **google-genai** SDK for Gemini script writing and multi-speaker TTS
 - **mcp** (official MCP Python SDK, 2.x) for the agent-facing MCP server
+- **stripe** (official Python SDK) for subscriptions and webhook signatures
 - **ffmpeg** (system binary, not a Python package) for audio cleanup
 - **SQLite** (Python's built-in `sqlite3`) for storage
 - **pydantic-settings** for typed config from `.env`
@@ -351,6 +387,7 @@ briefcast/
 │   ├── mcp_server.py    # Stage 5: MCP server (stdio) for AI agents
 │   ├── safe_http.py     # HTTP that refuses private/local addresses (SSRF guard)
 │   ├── feed.py          # Stage 7: private podcast feed (tokens, episodes, RSS)
+│   ├── billing.py       # Stripe: free episode limit, checkout, webhook
 │   ├── static/cover.png # podcast cover art (1400x1400)
 │   ├── static/index.html # the landing page at /
 │   ├── static/sample.mp3 # public sample episode for the landing page

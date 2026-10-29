@@ -233,7 +233,10 @@ def _generate_remote(
             "focus": focus,
             "project": project,
         }
-        job = _api_json(api.post("/v1/briefings", json=body))
+        created = api.post("/v1/briefings", json=body)
+        if created.status_code == 402:
+            raise RuntimeError(_subscribe_message(api, created))
+        job = _api_json(created)
         started, step = time.monotonic(), 0
         while job["status"] not in ("done", "failed"):
             time.sleep(REMOTE_POLL_SECONDS)
@@ -268,9 +271,28 @@ def _generate_remote(
     ).model_dump()
 
 
+def _subscribe_message(api: httpx.Client, refused: httpx.Response) -> str:
+    """The free episodes are used up: a friendly message with a payment link.
+
+    We ask the API for a Stripe Checkout link with our own key, so the user
+    only has to click it. If that fails, the API's own explanation is used.
+    """
+    link = api.post("/v1/billing/checkout")
+    if link.is_error:
+        try:
+            return refused.json()["detail"]
+        except (ValueError, KeyError):
+            return "You've used your free Briefcast episodes; a subscription is needed."
+    return (
+        "You've used your free Briefcast episodes. Subscribe to Briefcast Monthly "
+        f"($7/month) to keep making them: {link.json()['checkout_url']}"
+    )
+
+
 def _redact(text: str) -> str:
     """Remove any secret that might have ended up in an error message."""
-    for secret in [settings.gemini_api_key, *settings.api_keys, settings.remote_api_key]:
+    secrets = [settings.gemini_api_key, *settings.api_keys, settings.remote_api_key]
+    for secret in [*secrets, settings.stripe_secret_key, settings.stripe_webhook_secret]:
         if secret:
             text = text.replace(secret, "[redacted]")
     return text

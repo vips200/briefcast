@@ -46,6 +46,28 @@ CREATE TABLE IF NOT EXISTS waitlist (
 """
 
 
+# Billing state per caller (owner = sha256 of their API key, as in jobs).
+# Only callers who started a Stripe checkout get a row; no row = free plan.
+ACCOUNTS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS accounts (
+    owner               TEXT PRIMARY KEY,
+    stripe_customer     TEXT UNIQUE,
+    stripe_subscription TEXT,
+    -- Stripe's subscription status: active, trialing, past_due, canceled...
+    subscription_status TEXT,
+    updated_at          TEXT NOT NULL
+)
+"""
+
+# Stripe webhook events already handled. Stripe may send one twice.
+STRIPE_EVENTS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS stripe_events (
+    id          TEXT PRIMARY KEY,
+    received_at TEXT NOT NULL
+)
+"""
+
+
 def _now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
@@ -69,6 +91,8 @@ def init() -> None:
         conn.execute("PRAGMA journal_mode = WAL")
         conn.execute(SCHEMA)
         conn.execute(WAITLIST_SCHEMA)
+        conn.execute(ACCOUNTS_SCHEMA)
+        conn.execute(STRIPE_EVENTS_SCHEMA)
 
 
 def _to_dict(row: sqlite3.Row | None) -> dict | None:
@@ -186,3 +210,64 @@ def waitlist_count_since(since: str) -> int:
             "SELECT COUNT(*) FROM waitlist WHERE created_at >= ?", (since,)
         ).fetchone()
     return row[0]
+
+
+# --- Billing -----------------------------------------------------------------
+
+
+def episode_count(owner: str) -> int:
+    """Episodes this caller has used up: done jobs plus ones queued or running.
+
+    Failed jobs don't count. Counting queued ones stops someone on their last
+    free episode from queueing ten at once.
+    """
+    with closing(connect()) as conn:
+        row = conn.execute(
+            "SELECT COUNT(*) FROM jobs WHERE owner = ? AND status IN ('done', 'queued', 'running')",
+            (owner,),
+        ).fetchone()
+    return row[0]
+
+
+def get_account(owner: str) -> dict | None:
+    with closing(connect()) as conn:
+        row = conn.execute("SELECT * FROM accounts WHERE owner = ?", (owner,)).fetchone()
+    return dict(row) if row else None
+
+
+def owner_for_customer(customer_id: str) -> str | None:
+    with closing(connect()) as conn:
+        row = conn.execute(
+            "SELECT owner FROM accounts WHERE stripe_customer = ?", (customer_id,)
+        ).fetchone()
+    return row["owner"] if row else None
+
+
+def save_account(owner: str, **fields) -> None:
+    """Create or update a caller's billing row, e.g. save_account(o, subscription_status="active")."""
+    fields["updated_at"] = _now()
+    names = ", ".join(fields)
+    marks = ", ".join("?" for _ in fields)
+    # Column names come from our own code (billing.py), never from a request.
+    updates = ", ".join(f"{name} = excluded.{name}" for name in fields)
+    with closing(connect()) as conn, conn:
+        conn.execute(
+            f"INSERT INTO accounts (owner, {names}) VALUES (?, {marks})"
+            f" ON CONFLICT (owner) DO UPDATE SET {updates}",
+            [owner, *fields.values()],
+        )
+
+
+def stripe_event_seen(event_id: str) -> bool:
+    with closing(connect()) as conn:
+        row = conn.execute("SELECT 1 FROM stripe_events WHERE id = ?", (event_id,)).fetchone()
+    return row is not None
+
+
+def remember_stripe_event(event_id: str) -> None:
+    """Record an event once it's fully handled (so a failure lets Stripe's retry through)."""
+    with closing(connect()) as conn, conn:
+        conn.execute(
+            "INSERT OR IGNORE INTO stripe_events (id, received_at) VALUES (?, ?)",
+            (event_id, _now()),
+        )

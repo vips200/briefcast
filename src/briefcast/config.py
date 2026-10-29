@@ -76,6 +76,22 @@ class Settings(BaseSettings):
     # (the form is public, so this stops a script from filling the table).
     waitlist_limit_per_hour: int = 100
 
+    # --- Billing (Stripe) ---
+    # Episodes each API key may make before it needs a subscription.
+    # 0 turns the limit off (everyone is unlimited).
+    free_episodes: int = 5
+    # sha256 hashes of API keys that are never limited (e.g. the owner's own),
+    # comma separated. Hashes, not keys, so this can be a plain env var. Make
+    # one with: python3 -c "import hashlib; print(hashlib.sha256(b'KEY').hexdigest())"
+    billing_exempt_keys: str = ""
+    # Stripe. Test mode and live mode differ only in these values (sk_test_
+    # vs sk_live_ key, its webhook secret, and the price made in that mode).
+    # The two secrets come from Secret Manager on Cloud Run; never print them.
+    stripe_secret_key: str = ""
+    stripe_webhook_secret: str = ""
+    # The "Briefcast Monthly" price ($7/month), e.g. price_123. Not a secret.
+    stripe_price_id: str = ""
+
     # For the MCP server: the hosted Briefcast API and one of its API keys.
     # When both are set, MCP briefings are made by the API (so they show up in
     # your podcast feed) instead of on this machine.
@@ -86,6 +102,11 @@ class Settings(BaseSettings):
     # of the project you're working in. The MCP server names the briefing
     # after that project. Empty when the MCP server runs anywhere else.
     claude_project_dir: str = ""
+
+    @property
+    def billing_exempt_owners(self) -> set[str]:
+        """BILLING_EXEMPT_KEYS as a set of lowercase hashes."""
+        return {h.strip().lower() for h in self.billing_exempt_keys.split(",") if h.strip()}
 
     @property
     def api_keys(self) -> list[str]:

@@ -305,6 +305,54 @@ address, so podcast apps already following the old feed URL keep getting
 new episodes (their mp3 links now point at the new domain). `GET /v1/feed`
 hands out the new address from then on.
 
+## 9. Payments with Stripe
+
+Each API key gets `FREE_EPISODES` (5) episodes, then needs the
+"Briefcast Monthly" subscription ($7/month); see `billing.py`. Test mode
+and live mode differ only in three values: the secret key, the webhook
+secret, and the price id.
+
+**Store the two Stripe secrets** (typed in hidden, never shown or saved):
+
+```bash
+read -rs "SK?Paste the Stripe secret key (sk_test_...), then Return: "; echo
+printf %s "$SK" | gcloud secrets create stripe-secret-key --data-file=-; unset SK
+```
+
+```bash
+read -rs "WH?Paste the webhook signing secret (whsec_...), then Return: "; echo
+printf %s "$WH" | gcloud secrets create stripe-webhook-secret --data-file=-; unset WH
+```
+
+Let the app read them:
+
+```bash
+PROJECT=$(gcloud config get-value project)
+for s in stripe-secret-key stripe-webhook-secret; do
+  gcloud secrets add-iam-policy-binding $s \
+    --member="serviceAccount:briefcast-run@$PROJECT.iam.gserviceaccount.com" \
+    --role="roles/secretmanager.secretAccessor"
+done
+```
+
+**Connect them, plus the price and your exemption.** `--update-*` keeps
+every other setting; never use `--set-env-vars` or `--set-secrets` here.
+`BILLING_EXEMPT_KEYS` holds the sha256 hash of your own key (the command
+below computes it without showing the key):
+
+```bash
+EXEMPT=$(gcloud secrets versions access latest --secret=briefcast-api-keys | cut -d, -f1 | tr -d '\n' | shasum -a 256 | cut -d' ' -f1)
+gcloud run services update briefcast --region us-east1 \
+  --update-secrets="STRIPE_SECRET_KEY=stripe-secret-key:latest,STRIPE_WEBHOOK_SECRET=stripe-webhook-secret:latest" \
+  --update-env-vars="STRIPE_PRICE_ID=price_PASTE_YOURS,BILLING_EXEMPT_KEYS=$EXEMPT"
+```
+
+The startup log then says `Stripe mode: test`. **Going live later:** create
+the same product, price and webhook in Stripe's live mode, add new versions
+of the two secrets (`gcloud secrets versions add stripe-secret-key
+--data-file=-`, same hidden-input steps), and update `STRIPE_PRICE_ID`. No
+code changes.
+
 ## Before you rely on it: saved files disappear
 
 Cloud Run containers have no lasting disk. Anything the app writes, meaning

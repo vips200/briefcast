@@ -293,6 +293,7 @@ async def test_briefcast_mcp_speaks_clean_stdio():
 REMOTE_URL = "https://briefcast.example.run.app"
 REMOTE_KEY = "remote-test-key"
 FEED_URL = f"{REMOTE_URL}/feed/SECRET.xml"
+CHECKOUT_URL = "https://checkout.stripe.test/c/pay_123"
 
 
 @pytest.fixture
@@ -303,7 +304,13 @@ def remote(monkeypatch, tmp_path):
     monkeypatch.setattr(settings, "remote_api_key", REMOTE_KEY)
     monkeypatch.setattr(settings, "claude_project_dir", "")
     monkeypatch.setattr(mcp_server, "REMOTE_POLL_SECONDS", 0)
-    state = {"requests": [], "polls": 0, "final": "done", "post_status": 202}
+    state = {
+        "requests": [],
+        "polls": 0,
+        "final": "done",
+        "post_status": 202,
+        "checkout_status": 200,
+    }
 
     def fail_locally(*args, **kwargs):
         raise AssertionError("remote mode must not call Gemini on this machine")
@@ -337,6 +344,8 @@ def remote(monkeypatch, tmp_path):
             )
         if path == "/v1/feed":
             return httpx.Response(200, json={"feed_url": FEED_URL})
+        if request.method == "POST" and path == "/v1/billing/checkout":
+            return httpx.Response(state["checkout_status"], json={"checkout_url": CHECKOUT_URL})
         return httpx.Response(404, json={"detail": "Not found"})
 
     monkeypatch.setattr(mcp_server, "_remote_transport", httpx.MockTransport(api))
@@ -385,6 +394,27 @@ async def test_remote_http_errors_explain_themselves_without_the_key(remote):
     message = error_text(result)
     assert "HTTP 429" in message and "Rate limit" in message
     assert REMOTE_KEY not in message
+
+
+@pytest.mark.anyio
+async def test_out_of_free_episodes_gives_a_payment_link(remote):
+    remote["post_status"] = 402
+    message = error_text(await call("recap_agent_run", {"log_text": "did things"}))
+    assert "free Briefcast episodes" in message and "$7/month" in message
+    assert CHECKOUT_URL in message
+    assert REMOTE_KEY not in message
+    # The link was asked for with our own key, from our own API only.
+    checkout = [r for r in remote["requests"] if r.url.path == "/v1/billing/checkout"]
+    assert checkout and checkout[0].url.host == "briefcast.example.run.app"
+
+
+@pytest.mark.anyio
+async def test_out_of_free_episodes_without_a_link_explains_itself(remote):
+    remote["post_status"] = 402
+    remote["checkout_status"] = 503
+    message = error_text(await call("create_briefing", {"inputs": ["x"]}))
+    assert "Rate limit" in message  # the fake API's 402 detail, passed on
+    assert CHECKOUT_URL not in message
 
 
 # --- Project names -----------------------------------------------------------

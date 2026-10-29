@@ -15,6 +15,11 @@ Endpoints:
     GET  /                      the public landing page
     GET  /static/sample.mp3     the landing page's sample episode
     POST /waitlist              the landing page's email signup form
+    GET  /v1/account            your plan and how many free episodes are left
+    POST /v1/billing/checkout   a Stripe payment link for Briefcast Monthly
+    POST /v1/billing/portal     Stripe's page to cancel or change your card
+    POST /stripe/webhook        Stripe tells us about payments (signed, no key)
+    GET  /billing/success       where Stripe sends people after paying
     GET  /health                no auth, for checking the server is up
 
 /v1 and /files need "Authorization: Bearer <key>", where <key> is one of
@@ -31,12 +36,13 @@ from pathlib import Path
 from typing import Annotated, Literal
 from urllib.parse import parse_qs
 
+import stripe
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field, HttpUrl, field_validator
 
-from briefcast import __version__, db, feed, jobs
+from briefcast import __version__, billing, db, feed, jobs
 from briefcast.config import settings
 from briefcast.script import clean_project
 
@@ -78,6 +84,8 @@ async def lifespan(app: FastAPI):
     # Runs once at startup: set up the database, clean up after a restart,
     # and start the background worker.
     jobs.start()
+    # "test", "live" or "off", from the key's prefix. Never the key itself.
+    _log.info("Stripe mode: %s", billing.stripe_mode())
     yield
 
 
@@ -152,6 +160,16 @@ def check_rate_limit(owner: str) -> None:
         )
 
 
+# --- Free episode limit ------------------------------------------------------
+
+
+def check_episode_limit(owner: str) -> None:
+    """Refuse with 402 Payment Required once a free caller has used their
+    free episodes (see billing.py)."""
+    if not billing.account_view(owner)["can_create"]:
+        raise HTTPException(status_code=402, detail=billing.limit_message())
+
+
 # --- Endpoints ---------------------------------------------------------------
 
 
@@ -202,6 +220,7 @@ def create_briefing(
     if idempotency_key and (job := db.find_by_idempotency_key(owner, idempotency_key)):
         response.status_code = 200
         return jobs.job_view(job)
+    check_episode_limit(owner)
     check_rate_limit(owner)
 
     request = body.model_dump(mode="json")  # mode="json" turns HttpUrl into a plain string
@@ -420,3 +439,86 @@ async def join_waitlist(request: Request) -> Response:
     if db.add_to_waitlist(email):
         _log.info("New waitlist signup.")
     return _waitlist_reply(request, 200, "Thanks! We'll email you when there's a spot.")
+
+
+# --- Billing (Stripe) --------------------------------------------------------
+
+
+@app.get("/v1/account")
+def get_account(owner: Owner) -> dict:
+    """Your plan ("free", "monthly" or "unlimited") and episodes used and left."""
+    return billing.account_view(owner)
+
+
+def _stripe_call(fn, owner: str) -> str | None:
+    """Run a billing call that talks to Stripe, turning failures into clear errors."""
+    try:
+        return fn(owner)
+    except billing.BillingNotConfigured as e:
+        raise HTTPException(status_code=503, detail=str(e)) from None
+    except stripe.StripeError as e:
+        # Only the error's type is logged: messages can echo request details.
+        _log.warning("Stripe call failed: %s", type(e).__name__)
+        raise HTTPException(
+            status_code=502, detail="Stripe didn't answer properly. Please try again."
+        ) from None
+
+
+@app.post("/v1/billing/checkout")
+def create_checkout(owner: Owner) -> dict:
+    """A Stripe page where you subscribe to Briefcast Monthly. Open it in a browser."""
+    return {"checkout_url": _stripe_call(billing.checkout_url, owner)}
+
+
+@app.post("/v1/billing/portal")
+def create_portal(owner: Owner) -> dict:
+    """Stripe's page to cancel your subscription or change your card."""
+    url = _stripe_call(billing.portal_url, owner)
+    if url is None:
+        raise HTTPException(status_code=404, detail="You haven't subscribed yet.")
+    return {"portal_url": url}
+
+
+@app.post("/stripe/webhook")
+async def stripe_webhook(request: Request) -> dict:
+    """Stripe calls this when a subscription starts, changes, or a payment fails.
+
+    No API key here: the Stripe-Signature header proves the request came from
+    Stripe. The signature covers the exact bytes, so we read the raw body.
+    """
+    payload = await request.body()
+    try:
+        event = billing.parse_webhook(payload, request.headers.get("stripe-signature"))
+    except billing.BillingNotConfigured as e:
+        raise HTTPException(status_code=503, detail=str(e)) from None
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid signature.") from None
+    try:
+        billing.handle_event(event)
+    except stripe.StripeError as e:
+        # A 500 makes Stripe retry later, e.g. if it couldn't be reached just now.
+        _log.warning("Stripe webhook %s failed: %s", event["type"], type(e).__name__)
+        raise HTTPException(status_code=500, detail="Try again later.") from None
+    return {"received": True}
+
+
+@app.get("/billing/success", response_class=HTMLResponse)
+def billing_success() -> HTMLResponse:
+    return HTMLResponse(
+        THANKS_PAGE.format(
+            heading="You're subscribed",
+            message="Thanks for subscribing to Briefcast Monthly. You can make new episodes "
+            "right away; it may take a few seconds to show up.",
+        )
+    )
+
+
+@app.get("/billing/cancelled", response_class=HTMLResponse)
+def billing_cancelled() -> HTMLResponse:
+    return HTMLResponse(
+        THANKS_PAGE.format(
+            heading="No charge made",
+            message="You left the payment page, so nothing was charged. Ask your agent "
+            "for a new link whenever you're ready.",
+        )
+    )
