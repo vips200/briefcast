@@ -8,12 +8,13 @@ import copy
 import time
 from contextlib import closing
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from briefcast import db, jobs, script
+from briefcast import db, gemini, jobs, script
 from briefcast.config import settings
 from briefcast.main import BriefingRequest, app
 
@@ -433,3 +434,21 @@ def test_no_project_means_the_title_is_unchanged(client, calls):
 def test_overlong_project_is_refused(client):
     body = {**BODY, "project": "x" * 201}
     assert client.post("/v1/briefings", json=body, headers=AUTH).status_code == 422
+
+
+def test_generate_collects_the_episodes_gemini_usage(calls, monkeypatch):
+    # Make the faked script step report usage, as a real Gemini reply would.
+    fake = jobs.write_script
+
+    def write_script_with_usage(*args, **kwargs):
+        usage = SimpleNamespace(
+            total_input_tokens=2500, total_output_tokens=900, total_thought_tokens=1200
+        )
+        gemini.record_usage("flash", SimpleNamespace(usage=usage))
+        return fake(*args, **kwargs)
+
+    monkeypatch.setattr(jobs, "write_script", write_script_with_usage)
+    result = jobs.generate(BODY | {"mode": "two_host"}, str(settings.output_dir / "x.mp3"))
+    assert result["usage"] == [
+        {"model": "flash", "input_tokens": 2500, "output_tokens": 900, "thinking_tokens": 1200}
+    ]

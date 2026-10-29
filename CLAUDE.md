@@ -69,6 +69,18 @@ Every Gemini call goes through these helpers. **Don't call the SDK without them.
   briefing takes about 45-90s.
 - The CLI prints progress with elapsed seconds to stderr, so you can see which
   step is slow. Don't pipe runs through `tail` (it hides progress until the end).
+- **Token usage**: `with_fallback` logs every successful call's tokens
+  (`Gemini call <model>: N input, N output, N thinking tokens`, from
+  `interaction.usage`) to the `briefcast.gemini` logger: model name and
+  numbers only, never text or keys. Output does *not* include thinking (a
+  real reply: 7 + 1 + 149 thinking = 157 total), and both are billed at the
+  output price. Wrap a run in `with track_usage() as calls:` (thread-local,
+  since a run lives in one thread) to collect them; `usage_summary(calls)`
+  gives totals per model. The API logs `Job <id> Gemini usage: ...` when a
+  job finishes, the MCP server `Briefing Gemini usage: ...`, and
+  `briefcast audio` prints a `Gemini usage:` progress line. On Cloud Run,
+  find them with `gcloud run services logs read briefcast --region us-east1
+  | grep "Gemini usage"`.
 - **Never enable DEBUG logging for the SDK**: it logs full request headers,
   including the API key.
 - `gemini-3.8-flash` is the docs-recommended text model and the planned upgrade,

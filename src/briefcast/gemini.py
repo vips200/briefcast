@@ -12,17 +12,24 @@ How long can one run take? Three layers keep it bounded:
    longer than MAX_RETRY_WAIT, whatever Google's "retry after" says.
 3. run_with_time_limit caps the whole run, as a backstop for anything we
    didn't think of.
+
+Every successful call also logs its token usage (see "Token usage" below),
+so we can see what each episode really costs.
 """
 
+import logging
 import sys
 import threading
 import time
+from contextlib import contextmanager
 
 import httpx
 from google import genai
 from google.genai import types
 
 from briefcast.config import settings
+
+log = logging.getLogger("briefcast.gemini")
 
 # HTTP codes that usually mean "busy, try again soon": rate limited (429) or
 # server overloaded (500/503). Anything else (bad key, bad request) fails fast.
@@ -177,7 +184,9 @@ def with_fallback(models: list[str], call):
     for i, model in enumerate(models):
         try:
             # `m=model` pins this loop's model into the lambda (a classic Python gotcha).
-            return with_retries(lambda m=model: call(m))
+            result = with_retries(lambda m=model: call(m))
+            record_usage(model, result)
+            return result
         except Exception as e:
             unavailable = (
                 isinstance(e, QuotaExceeded)
@@ -193,6 +202,75 @@ def with_fallback(models: list[str], call):
             else:
                 reason = "overloaded."
             print(f"{model}: {reason} Falling back to {models[i + 1]}...", file=sys.stderr)
+
+
+# --- Token usage -------------------------------------------------------------
+# Gemini bills by tokens, so we log what each call used: one line per call,
+# plus a total per episode from the callers (jobs.py, mcp_server.py, cli.py).
+# Only the model name and numbers are logged, never prompts, text or keys.
+#
+# The calls of one run all happen in one thread (run_with_time_limit's), so
+# a thread-local list collects them without passing anything around, and
+# two runs in different threads never mix.
+
+_tracked = threading.local()
+
+
+@contextmanager
+def track_usage():
+    """`with track_usage() as calls:` collects every call made inside it in this
+    thread, as dicts: {model, input_tokens, output_tokens, thinking_tokens}."""
+    calls: list[dict] = []
+    _tracked.calls = calls
+    try:
+        yield calls
+    finally:
+        _tracked.calls = None
+
+
+def record_usage(model: str, interaction) -> dict | None:
+    """Log one reply's token counts (and add them to the run's list, if tracked)."""
+    usage = getattr(interaction, "usage", None)
+    if usage is None:
+        return None  # e.g. fakes in tests
+    call = {
+        "model": model,
+        "input_tokens": usage.total_input_tokens or 0,
+        "output_tokens": usage.total_output_tokens or 0,
+        # Billed at the output price too. Logged on its own so we can see
+        # how much the model "thinks" before writing.
+        "thinking_tokens": usage.total_thought_tokens or 0,
+    }
+    log.info("Gemini call %s: %s", model, _counts(call))
+    if (calls := getattr(_tracked, "calls", None)) is not None:
+        calls.append(call)
+    return call
+
+
+def _counts(c: dict) -> str:
+    return (
+        f"{c['input_tokens']:,} input, {c['output_tokens']:,} output, "
+        f"{c['thinking_tokens']:,} thinking tokens"
+    )
+
+
+def usage_summary(calls: list[dict]) -> str:
+    """One line with the totals per model, e.g. for "Job X used: ..."."""
+    if not calls:
+        return "no Gemini usage reported"
+    totals: dict[str, dict] = {}  # keeps the order models were first used
+    for c in calls:
+        t = totals.setdefault(
+            c["model"],
+            {"calls": 0, "input_tokens": 0, "output_tokens": 0, "thinking_tokens": 0},
+        )
+        t["calls"] += 1
+        for key in ("input_tokens", "output_tokens", "thinking_tokens"):
+            t[key] += c[key]
+    return "; ".join(
+        f"{model} ({t['calls']} call{'s' if t['calls'] > 1 else ''}): {_counts(t)}"
+        for model, t in totals.items()
+    )
 
 
 # --- Overall time limit ------------------------------------------------------

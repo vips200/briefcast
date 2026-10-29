@@ -340,3 +340,71 @@ def test_quota_error_on_last_model_is_raised():
 
     with pytest.raises(gemini.QuotaExceeded):
         gemini.with_fallback(["big", "small"], call)
+
+
+# --- Token usage -------------------------------------------------------------
+
+
+def reply(input_tokens, output_tokens, thinking_tokens=None):
+    """A stand-in for an SDK Interaction, with only the usage part."""
+    usage = SimpleNamespace(
+        total_input_tokens=input_tokens,
+        total_output_tokens=output_tokens,
+        total_thought_tokens=thinking_tokens,
+    )
+    return SimpleNamespace(usage=usage)
+
+
+def test_fallback_records_usage_under_the_model_that_answered(sleeps):
+    def call(model):
+        if model == "big":
+            raise FakeAPIError(503)
+        return reply(100, 20, 5)
+
+    with gemini.track_usage() as usage:
+        gemini.with_fallback(["big", "small"], call)
+    assert usage == [
+        {"model": "small", "input_tokens": 100, "output_tokens": 20, "thinking_tokens": 5}
+    ]
+
+
+def test_usage_is_logged_without_any_text(caplog):
+    caplog.set_level("INFO", logger="briefcast.gemini")
+    gemini.with_fallback(["tts"], lambda m: reply(1234, 3750))
+    assert "Gemini call tts: 1,234 input, 3,750 output, 0 thinking tokens" in caplog.text
+
+
+def test_usage_outside_track_usage_is_only_logged():
+    # No tracking list: nothing is collected, and nothing fails.
+    assert gemini.record_usage("m", reply(1, 2)) is not None
+    with gemini.track_usage() as usage:
+        pass
+    assert usage == []
+
+
+def test_replies_without_usage_are_skipped():
+    with gemini.track_usage() as usage:
+        gemini.with_fallback(["m"], lambda m: "not an interaction")
+    assert usage == []
+
+
+def test_tracking_is_per_thread():
+    # Another thread's calls (e.g. an abandoned job) never land in this run's list.
+    with gemini.track_usage() as usage:
+        t = threading.Thread(target=gemini.record_usage, args=("other", reply(9, 9)))
+        t.start()
+        t.join()
+    assert usage == []
+
+
+def test_usage_summary_totals_per_model():
+    calls = [
+        {"model": "flash", "input_tokens": 2500, "output_tokens": 900, "thinking_tokens": 1200},
+        {"model": "tts", "input_tokens": 600, "output_tokens": 3750, "thinking_tokens": 0},
+        {"model": "tts", "input_tokens": 500, "output_tokens": 3000, "thinking_tokens": 0},
+    ]
+    assert gemini.usage_summary(calls) == (
+        "flash (1 call): 2,500 input, 900 output, 1,200 thinking tokens; "
+        "tts (2 calls): 1,100 input, 6,750 output, 0 thinking tokens"
+    )
+    assert gemini.usage_summary([]) == "no Gemini usage reported"

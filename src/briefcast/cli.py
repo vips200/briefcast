@@ -24,7 +24,7 @@ from urllib.parse import urlparse
 import httpx
 
 from briefcast.config import settings
-from briefcast.gemini import TimeLimitExceeded, run_with_time_limit
+from briefcast.gemini import TimeLimitExceeded, run_with_time_limit, track_usage, usage_summary
 from briefcast.script import MODES, write_script
 from briefcast.sources import is_file, is_url, load_sources
 
@@ -106,18 +106,21 @@ def _audio(args: argparse.Namespace, started: float) -> None:
     progress("Loading sources...", started)
     sources = load_or_exit(args.inputs)
     progress(f"Loaded {len(sources)} source(s). Writing script ({args.mode})...", started)
-    script = write_script(sources, minutes=args.minutes, mode=args.mode, focus=args.focus)
+    # Collect the token usage of both Gemini steps, printed as a total below.
+    with track_usage() as usage:
+        script = write_script(sources, minutes=args.minutes, mode=args.mode, focus=args.focus)
 
-    mp3_path = settings.output_dir / f"{output_stem(args.inputs[0])}.mp3"
+        mp3_path = settings.output_dir / f"{output_stem(args.inputs[0])}.mp3"
 
-    # Save the script (with citations) next to the mp3 so you can check sources.
-    settings.output_dir.mkdir(parents=True, exist_ok=True)
-    json_path = mp3_path.with_suffix(".json")
-    json_path.write_text(json.dumps(script, indent=2, ensure_ascii=False), encoding="utf-8")
+        # Save the script (with citations) next to the mp3 so you can check sources.
+        settings.output_dir.mkdir(parents=True, exist_ok=True)
+        json_path = mp3_path.with_suffix(".json")
+        json_path.write_text(json.dumps(script, indent=2, ensure_ascii=False), encoding="utf-8")
 
-    progress(f"Script done. Rendering audio for {len(script['turns'])} turns...", started)
-    result = render_audio(script, str(mp3_path))
+        progress(f"Script done. Rendering audio for {len(script['turns'])} turns...", started)
+        result = render_audio(script, str(mp3_path))
     progress("Audio done.", started)
+    progress(f"Gemini usage: {usage_summary(usage)}", started)
     minutes, seconds = divmod(round(result["duration_seconds"]), 60)
     print(f"Title:    {script['title']}")
     print(f"Audio:    {result['path']}")

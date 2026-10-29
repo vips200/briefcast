@@ -19,7 +19,7 @@ import httpx
 from briefcast import db, feed, safe_http
 from briefcast.audio import render_audio
 from briefcast.config import settings
-from briefcast.gemini import run_with_time_limit
+from briefcast.gemini import run_with_time_limit, track_usage, usage_summary
 from briefcast.script import write_script
 from briefcast.sources import load_sources, source_link
 
@@ -59,20 +59,29 @@ def job_view(job: dict) -> dict:
 
 
 def generate(request: dict, mp3_path: str) -> dict:
-    """The actual work: sources -> script -> mp3. Same steps as `briefcast audio`."""
+    """The actual work: sources -> script -> mp3. Same steps as `briefcast audio`.
+
+    Also returns the Gemini token usage of the run (see gemini.track_usage).
+    """
     sources = load_sources(
         request["inputs"], allow_files=False, max_total_chars=settings.max_input_chars
     )
-    script = write_script(
-        sources,
-        minutes=request["minutes"],
-        mode=request["mode"],
-        focus=request.get("focus"),
-        project=request.get("project"),  # absent in jobs queued before projects existed
-    )
-    audio = render_audio(script, mp3_path)
+    with track_usage() as usage:
+        script = write_script(
+            sources,
+            minutes=request["minutes"],
+            mode=request["mode"],
+            focus=request.get("focus"),
+            project=request.get("project"),  # absent in jobs queued before projects existed
+        )
+        audio = render_audio(script, mp3_path)
     links = [link for s in sources if (link := source_link(s))]
-    return {"script": script, "duration_seconds": audio["duration_seconds"], "links": links}
+    return {
+        "script": script,
+        "duration_seconds": audio["duration_seconds"],
+        "links": links,
+        "usage": usage,
+    }
 
 
 def run_job(job_id: str) -> None:
@@ -105,6 +114,9 @@ def run_job(job_id: str) -> None:
             audio_path=str(mp3_path),
         )
         log.info("Job %s done in %.0fs", job_id, time.monotonic() - started)
+        # The episode's total, e.g. for working out what episodes cost. (A
+        # failed job's calls still show up in the per-call lines.)
+        log.info("Job %s Gemini usage: %s", job_id, usage_summary(result["usage"]))
         try:
             # The podcast feed is built from this file, not from SQLite, so
             # the episode survives a restart (see feed.py).

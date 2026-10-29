@@ -49,7 +49,13 @@ from pydantic import BaseModel, Field
 
 from briefcast.audio import render_audio
 from briefcast.config import settings
-from briefcast.gemini import QuotaExceeded, TimeLimitExceeded, run_with_time_limit
+from briefcast.gemini import (
+    QuotaExceeded,
+    TimeLimitExceeded,
+    run_with_time_limit,
+    track_usage,
+    usage_summary,
+)
 from briefcast.script import clean_project, summary_of, write_script
 from briefcast.sources import load_sources
 
@@ -154,19 +160,22 @@ def _generate(
     sources = load_sources(inputs, allow_files=False)
 
     report(f"Writing the script from {len(sources)} source(s)...", 1, None)
-    script = write_script(sources, minutes=minutes, mode=mode, focus=focus, project=project)
+    # Collect the token usage of both Gemini steps (logged as one total below).
+    with track_usage() as usage:
+        script = write_script(sources, minutes=minutes, mode=mode, focus=focus, project=project)
 
-    mp3_path = _output_path(mode)
-    total = {}  # filled in once we know how many audio chunks there are
+        mp3_path = _output_path(mode)
+        total = {}  # filled in once we know how many audio chunks there are
 
-    def on_chunk(i: int, n: int) -> None:
-        total["steps"] = n + 3  # sources, script, n chunks, finishing
-        # Progress must always go up: 0 sources, 1 script, 2 script done,
-        # then 3..n+2 for the chunks and n+3 when finished.
-        report(f"Rendering audio chunk {i} of {n}...", 2 + i, total["steps"])
+        def on_chunk(i: int, n: int) -> None:
+            total["steps"] = n + 3  # sources, script, n chunks, finishing
+            # Progress must always go up: 0 sources, 1 script, 2 script done,
+            # then 3..n+2 for the chunks and n+3 when finished.
+            report(f"Rendering audio chunk {i} of {n}...", 2 + i, total["steps"])
 
-    report(f'Script written: "{script["title"]}". Rendering audio...', 2, None)
-    audio = render_audio(script, str(mp3_path), on_chunk=on_chunk)
+        report(f'Script written: "{script["title"]}". Rendering audio...', 2, None)
+        audio = render_audio(script, str(mp3_path), on_chunk=on_chunk)
+    log.info("Briefing Gemini usage: %s", usage_summary(usage))
 
     # Keep the script (with citations) next to the mp3, as `briefcast audio` does.
     mp3_path.with_suffix(".json").write_text(
