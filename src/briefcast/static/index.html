@@ -73,6 +73,12 @@
   .player h3 { margin: 0 0 2px; font-size: 1.05rem; }
   audio { width: 100%; margin-top: 14px; }
 
+  /* Demo video: fills the width on phones, keeps its 16:9 shape while loading */
+  section.demo { padding-top: 0; max-width: 720px; }
+  video { display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; border-radius: 14px;
+          border: 1px solid var(--border); background: #0a1530; }
+  .demo .caption { color: var(--muted); margin: 12px 0 0; font-size: 0.98rem; }
+
   /* FAQ */
   details { background: var(--card); border: 1px solid var(--border); border-radius: 14px;
             padding: 16px 20px; margin-bottom: 10px; }
@@ -127,6 +133,19 @@
         </audio>
       </div>
       <a class="button primary" href="#waitlist">Join the waitlist</a>
+    </section>
+
+    <section class="demo" id="demo">
+      <h2>Hear a real episode</h2>
+      <!-- preload="metadata": only the length and first bytes load until someone presses
+           play. playsinline keeps it in the page on iPhones instead of going full screen. -->
+      <video controls preload="metadata" playsinline width="1280" height="720"
+             poster="/static/demo-poster.jpg">
+        <source src="/static/demo.mp4" type="video/mp4">
+        <a href="/static/demo.mp4">Download the demo video (mp4)</a>
+      </video>
+      <p class="caption">Made from a real Claude Code session. Two hosts recap what changed,
+        whether the tests passed and how it deployed.</p>
     </section>
   </div>
 

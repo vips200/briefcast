@@ -208,6 +208,9 @@ while editing code; it's off by default because a reload marks running jobs fail
   from `samples/agent_run.log` (a made-up run). Never put a real feed URL,
   feed token or private episode on this page (a test checks for feed links).
   The sample is allowed in git by a `!` line in `.gitignore`.
+- `GET|HEAD /static/demo.mp4` and `/static/demo-poster.jpg`: the "Hear a real
+  episode" video under the hero (16 MB, public, Range works). The poster is
+  a frame of the video, taken with ffmpeg at 60s.
 - `POST /waitlist` takes a normal form post (`email`, plus a hidden `website`
   honeypot), parsed with `parse_qs` so we don't need python-multipart. With
   `Accept: application/json` it answers JSON (the page's script), otherwise a
@@ -391,6 +394,7 @@ briefcast/
 │   ├── static/cover.png # podcast cover art (1400x1400)
 │   ├── static/index.html # the landing page at /
 │   ├── static/sample.mp3 # public sample episode for the landing page
+│   ├── static/demo.mp4  # public demo video for the landing page (+ demo-poster.jpg)
 │   ├── script.py        # Stage 1: sources -> two-host script via Gemini
 │   ├── audio.py         # Stage 2: script -> mp3 via Gemini TTS + ffmpeg
 │   └── sources.py       # Stage 3: text / files / URLs -> source texts

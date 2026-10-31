@@ -62,6 +62,38 @@ def test_sample_mp3_is_public_and_supports_range():
     assert len(part.content) == 100
 
 
+def test_demo_video_section():
+    page = client.get("/").text
+    # Near the top: after the hero's sample, before everything else.
+    assert page.index('src="/static/sample.mp3"') < page.index("Hear a real episode")
+    assert page.index("Hear a real episode") < page.index("Made for builders")
+    video = re.search(r"<video[^>]*>", page).group()
+    assert "controls" in video and 'preload="metadata"' in video
+    assert 'poster="/static/demo-poster.jpg"' in video
+    assert "autoplay" not in video
+    # The line is wrapped in the HTML, so compare it with spaces squeezed.
+    text = " ".join(page.split())
+    assert (
+        "Made from a real Claude Code session. Two hosts recap what changed, "
+        "whether the tests passed and how it deployed." in text
+    )
+
+
+def test_demo_video_is_public_and_supports_range():
+    response = client.head("/static/demo.mp4")
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "video/mp4"
+    part = client.get("/static/demo.mp4", headers={"Range": "bytes=0-99"})
+    assert part.status_code == 206
+    assert len(part.content) == 100
+
+
+def test_demo_poster_is_public():
+    response = client.get("/static/demo-poster.jpg")
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "image/jpeg"
+
+
 def test_waitlist_json_signup():
     response = client.post("/waitlist", data={"email": "  Ada@Example.com "}, headers=JSON)
     assert response.status_code == 200

@@ -14,6 +14,7 @@ Endpoints:
     GET  /static/cover.png      the podcast cover art
     GET  /                      the public landing page
     GET  /static/sample.mp3     the landing page's sample episode
+    GET  /static/demo.mp4       the landing page's demo video (and demo-poster.jpg)
     POST /waitlist              the landing page's email signup form
     GET  /v1/account            your plan and how many free episodes are left
     POST /v1/billing/checkout   a Stripe payment link for Briefcast Monthly
@@ -362,6 +363,10 @@ LANDING_PAGE = (STATIC_DIR / "index.html").read_text()
 # made-up agent run. It's public on purpose and has nothing to do with any
 # real feed, so the page never needs a feed URL or token.
 SAMPLE_MP3 = STATIC_DIR / "sample.mp3"
+# The demo video is a real episode with a waveform, public on purpose. Its
+# poster is a frame taken from the video with ffmpeg.
+DEMO_VIDEO = STATIC_DIR / "demo.mp4"
+DEMO_POSTER = STATIC_DIR / "demo-poster.jpg"
 
 # Everything the page uses is inline or from this server; nothing else may load.
 LANDING_CSP = (
@@ -384,6 +389,19 @@ def get_sample() -> FileResponse:
     # FileResponse handles Range requests, which the browser's audio player
     # uses to start playing before the whole file has arrived.
     return FileResponse(SAMPLE_MP3, media_type="audio/mpeg",
+                        headers={"Cache-Control": "public, max-age=86400"})  # fmt: skip
+
+
+@app.api_route("/static/demo.mp4", methods=["GET", "HEAD"], response_class=FileResponse)
+def get_demo_video() -> FileResponse:
+    # Range requests again: phones refuse to play video without them.
+    return FileResponse(DEMO_VIDEO, media_type="video/mp4",
+                        headers={"Cache-Control": "public, max-age=86400"})  # fmt: skip
+
+
+@app.api_route("/static/demo-poster.jpg", methods=["GET", "HEAD"], response_class=FileResponse)
+def get_demo_poster() -> FileResponse:
+    return FileResponse(DEMO_POSTER, media_type="image/jpeg",
                         headers={"Cache-Control": "public, max-age=86400"})  # fmt: skip
 
 
