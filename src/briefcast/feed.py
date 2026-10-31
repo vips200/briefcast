@@ -147,20 +147,27 @@ def setup_url(api_key: str) -> str:
     return f"{_base()}/feed/{token_for(api_key)}/setup"
 
 
+def token_hash(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
 def rotate(api_key: str) -> str:
     """Give this API key a new feed token. The old feed URL stops working."""
     owner = db.owner_id(api_key)
     _save_settings(owner, generation=_generation(owner) + 1)
+    db.set_feed_token_hash(owner, token_hash(token_for(api_key)))
     return feed_url(api_key)
 
 
 def owner_for_token(token: str) -> str | None:
     """Which owner a feed token belongs to, or None if it's unknown or rotated away.
 
-    Checks every configured API key without stopping early, using
-    compare_digest, so timing doesn't hint at how close a guess was.
+    Sign-up keys are found by the token's hash: we don't have those keys, so
+    their tokens can't be recomputed. The few keys in BRIEFCAST_API_KEYS are
+    each checked without stopping early, using compare_digest, so timing
+    doesn't hint at how close a guess was.
     """
-    found = None
+    found = db.owner_for_feed_token_hash(token_hash(token))
     for api_key in settings.api_keys:
         if secrets.compare_digest(token.encode(), token_for(api_key).encode()):
             found = db.owner_id(api_key)

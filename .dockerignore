@@ -8,6 +8,7 @@ data/
 .gitignore
 .venv/
 tests/
+packages/
 samples/
 **/__pycache__/
 *.py[cod]

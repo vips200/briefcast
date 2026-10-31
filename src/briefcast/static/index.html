@@ -85,7 +85,8 @@
   summary { font-weight: 600; cursor: pointer; }
   details p { color: var(--muted); margin: 10px 0 0; }
 
-  /* Waitlist */
+  /* Sign-up and updates */
+  [hidden] { display: none !important; }  /* or form's display: flex would win */
   .signup { text-align: center; }
   .signup .lead { margin-left: auto; margin-right: auto; }
   form { display: flex; gap: 10px; max-width: 480px; margin: 0 auto; flex-wrap: wrap; }
@@ -96,9 +97,17 @@
   form .button { flex: 0 0 auto; }
   @media (max-width: 420px) { form .button { flex: 1 1 100%; } }
   .hp { position: absolute; left: -9999px; width: 1px; height: 1px; overflow: hidden; }
-  #status { min-height: 1.5em; margin: 14px 0 0; font-weight: 600; }
-  #status.good { color: var(--good); }
-  #status.bad { color: var(--bad); }
+  .status { min-height: 1.5em; margin: 14px 0 0; font-weight: 600; }
+  .status.good { color: var(--good); }
+  .status.bad { color: var(--bad); }
+  #result { max-width: 620px; margin: 8px auto 0; text-align: left; }
+  #result h3 { margin-top: 20px; }
+  #result h3:first-child { margin-top: 0; }
+  #result pre { margin: 8px 0; padding: 12px; border-radius: 10px; background: var(--soft);
+                font: 0.85em ui-monospace, SFMono-Regular, Menlo, monospace;
+                white-space: pre-wrap; overflow-wrap: anywhere; }
+  .updates { margin-top: 48px; }
+  .updates p { color: var(--muted); margin: 0 0 12px; }
 
   footer { padding: 32px 0 48px; text-align: center; color: var(--muted); font-size: 0.9rem; }
 </style>
@@ -108,7 +117,7 @@
 <header>
   <div class="wrap">
     <a class="brand" href="/"><img src="/static/cover.png" alt="" width="32" height="32">Briefcast</a>
-    <a class="button secondary small" href="#waitlist">Join the waitlist</a>
+    <a class="button secondary small" href="#get-started">Get a free key</a>
   </div>
 </header>
 
@@ -132,7 +141,7 @@
           <a href="/static/sample.mp3">Download the sample episode (mp3)</a>
         </audio>
       </div>
-      <a class="button primary" href="#waitlist">Join the waitlist</a>
+      <a class="button primary" href="#get-started">Get 10 free episodes</a>
     </section>
 
     <section class="demo" id="demo">
@@ -168,7 +177,7 @@
       <h2>How it works</h2>
       <div class="grid three">
         <div class="card"><span class="step">1</span><h3>Connect</h3>
-          <p>Add the Briefcast MCP server to Claude Code.</p></div>
+          <p>Get a free key, then add Briefcast to Claude Code with one command.</p></div>
         <div class="card"><span class="step">2</span><h3>Ask</h3>
           <p>Say <em>"recap this session as a podcast."</em></p></div>
         <div class="card"><span class="step">3</span><h3>Listen</h3>
@@ -185,29 +194,64 @@
       <details><summary>Which podcast apps work?</summary>
         <p>Apple Podcasts, plus any app that adds shows by URL, like Overcast.</p></details>
       <details><summary>What do I need?</summary>
-        <p>Claude Code or another MCP client, and a podcast app.</p></details>
+        <p>Claude Code, <a href="https://docs.astral.sh/uv/">uv</a> (it runs the Briefcast
+          connector), and a podcast app.</p></details>
       <details><summary>Where does my session go?</summary>
         <p>To Briefcast, which uses Google's Gemini to write and voice the episode. Code is
-          described, never read out.</p></details>
+          described, never read out. We keep your episodes and the text behind them so your
+          feed keeps working, so leave out anything secret.</p></details>
       <details><summary>What does it cost?</summary>
-        <p>Your first 5 episodes are free. After that, Briefcast Monthly is $7/month.
-          Cancel any time.</p></details>
+        <p>Nothing during free early access. Each key gets 10 free episodes, up to 5 minutes
+          each, with no card needed.</p></details>
+      <details><summary>What happens after 10 episodes?</summary>
+        <p>Paid plans are coming soon, and we'll email you. Your feed and episodes stay
+          yours.</p></details>
     </div>
   </section>
 
-  <section id="waitlist" class="signup">
+  <section id="get-started" class="signup">
     <div class="wrap">
-      <h2>Join the waitlist</h2>
-      <p class="lead">5 free episodes, then $7/month. We're letting builders in a few at a
-        time. No spam.</p>
-      <form method="post" action="/waitlist" id="signup">
+      <h2>Free early access</h2>
+      <p class="lead">10 free episodes, no card needed. Enter your email and get your own API
+        key right away.</p>
+      <form method="post" action="/signup" id="signup">
         <label class="hp" aria-hidden="true">Leave this empty
           <input type="text" name="website" tabindex="-1" autocomplete="off"></label>
         <input type="email" name="email" required maxlength="254" autocomplete="email"
                placeholder="you@example.com" aria-label="Email address">
-        <button class="button primary" type="submit">Join</button>
+        <button class="button primary" type="submit">Get my key</button>
       </form>
-      <p id="status" role="status" aria-live="polite"></p>
+      <p class="status" role="status" aria-live="polite"></p>
+
+      <!-- Filled in by the script below. The key is only ever on screen, never stored here. -->
+      <div class="card" id="result" hidden>
+        <h3>1. Save your API key</h3>
+        <p>Copy it now. We only keep a hash, so we can't show it again.</p>
+        <pre id="key"></pre>
+        <button class="button secondary small" type="button" data-copy="key">Copy key</button>
+        <h3>2. Add Briefcast to Claude Code</h3>
+        <p>Run this in your terminal. You'll need
+          <a href="https://docs.astral.sh/uv/">uv</a> installed.</p>
+        <pre id="command"></pre>
+        <button class="button secondary small" type="button" data-copy="command">Copy command</button>
+        <h3>3. Follow your feed</h3>
+        <p>Open <a id="setup" rel="noreferrer">your private setup page</a> on your iPhone. Keep
+          this link to yourself.</p>
+        <h3>4. Make an episode</h3>
+        <p>Restart Claude Code and say <em>"recap this session as a podcast."</em></p>
+      </div>
+
+      <div class="updates" id="waitlist">
+        <p>Not using Claude Code yet? Get an email when there's news.</p>
+        <form method="post" action="/waitlist" id="updates">
+          <label class="hp" aria-hidden="true">Leave this empty
+            <input type="text" name="website" tabindex="-1" autocomplete="off"></label>
+          <input type="email" name="email" required maxlength="254" autocomplete="email"
+                 placeholder="you@example.com" aria-label="Email address for updates">
+          <button class="button secondary" type="submit">Keep me posted</button>
+        </form>
+        <p class="status" role="status" aria-live="polite"></p>
+      </div>
     </div>
   </section>
 </main>
@@ -217,31 +261,58 @@
 </footer>
 
 <script>
-  // Without this script the form still works as a normal post (the server
-  // replies with a small thank-you page). With it, people stay on this page.
-  const form = document.getElementById("signup");
-  const status = document.getElementById("status");
-  form.addEventListener("submit", async (event) => {
-    event.preventDefault();
+  // Without this script both forms still work as normal posts (the server
+  // replies with a small page). With it, people stay on this page.
+  async function send(form, onDone) {
+    const status = form.nextElementSibling;
     const button = form.querySelector("button");
     button.disabled = true;
-    status.className = "";
-    status.textContent = "Joining…";
+    status.className = "status";
+    status.textContent = "Just a moment…";
     try {
-      const response = await fetch("/waitlist", {
+      const response = await fetch(form.getAttribute("action"), {
         method: "POST",
         headers: { "Accept": "application/json" },
         body: new URLSearchParams(new FormData(form)),
       });
       const data = await response.json();
-      status.textContent = data.message;
-      status.className = data.ok ? "good" : "bad";
-      if (data.ok) form.reset();
+      status.textContent = data.message || "";
+      status.className = "status " + (data.ok ? "good" : "bad");
+      if (data.ok) { form.reset(); onDone(data); }
     } catch (e) {
       status.textContent = "Something went wrong. Please try again.";
-      status.className = "bad";
+      status.className = "status bad";
     }
     button.disabled = false;
+  }
+
+  document.getElementById("updates").addEventListener("submit", (event) => {
+    event.preventDefault();
+    send(event.target, () => {});
+  });
+
+  document.getElementById("signup").addEventListener("submit", (event) => {
+    event.preventDefault();
+    send(event.target, (data) => {
+      if (!data.api_key) return;
+      document.getElementById("key").textContent = data.api_key;
+      document.getElementById("command").textContent = data.setup_command;
+      document.getElementById("setup").href = data.setup_url;
+      document.getElementById("result").hidden = false;
+      event.target.hidden = true;
+    });
+  });
+
+  document.querySelectorAll("[data-copy]").forEach((button) => {
+    button.addEventListener("click", async () => {
+      const text = document.getElementById(button.dataset.copy).textContent;
+      try {
+        await navigator.clipboard.writeText(text);
+        button.textContent = "Copied!";
+      } catch (e) {
+        window.prompt("Copy this:", text);  // older browsers
+      }
+    });
   });
 </script>
 </body>

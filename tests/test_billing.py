@@ -41,6 +41,8 @@ def stripe_fake(monkeypatch, tmp_path):
     monkeypatch.setattr(settings, "briefcast_api_keys", f"{KEY},other-key")
     monkeypatch.setattr(settings, "public_base_url", "https://briefcast.test")
     monkeypatch.setattr(settings, "free_episodes", 5)
+    monkeypatch.setattr(settings, "billing_enabled", True)
+    monkeypatch.setattr(settings, "daily_episode_limit", 0)
     monkeypatch.setattr(settings, "billing_exempt_keys", "")
     monkeypatch.setattr(settings, "rate_limit_per_hour", 0)
     monkeypatch.setattr(settings, "stripe_secret_key", SECRET_KEY)

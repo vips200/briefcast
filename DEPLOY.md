@@ -307,7 +307,10 @@ hands out the new address from then on.
 
 ## 9. Payments with Stripe
 
-Each API key gets `FREE_EPISODES` (5) episodes, then needs the
+**Skip this during free early access** (but do set `BILLING_EXEMPT_KEYS`, see
+the next section). Payments stay off until `BILLING_ENABLED=true`.
+
+With payments on, each API key gets `FREE_EPISODES` (10) episodes, then needs the
 "Briefcast Monthly" subscription ($7/month); see `billing.py`. Test mode
 and live mode differ only in three values: the secret key, the webhook
 secret, and the price id.
@@ -352,6 +355,45 @@ the same product, price and webhook in Stripe's live mode, add new versions
 of the two secrets (`gcloud secrets versions add stripe-secret-key
 --data-file=-`, same hidden-input steps), and update `STRIPE_PRICE_ID`. No
 code changes.
+
+## 10. Free early access checklist
+
+**Before deploying:**
+
+- Set your own key's exemption, or it stops at 10 episodes. This computes the
+  hash without showing the key:
+
+  ```bash
+  EXEMPT=$(gcloud secrets versions access latest --secret=briefcast-api-keys | cut -d, -f1 | tr -d '\n' | shasum -a 256 | cut -d' ' -f1)
+  gcloud run services update briefcast --region us-east1 --update-env-vars="BILLING_EXEMPT_KEYS=$EXEMPT"
+  ```
+
+- Make sure `hello@briefcast.dev` (`CONTACT_EMAIL`) receives mail.
+- Set `DAILY_EPISODE_LIMIT` to what your Gemini budget allows (default 50).
+- Publish `packages/briefcast-mcp` to PyPI first, or the page's setup command
+  won't work.
+
+**After deploying, before announcing:**
+
+- `GET /v1/account` with your key says `"plan": "unlimited"`.
+- Sign up 4 times from one network: the 4th gets 429. A phone on mobile data
+  must still work. If everyone shares one limit, or nobody hits it, the
+  `X-Forwarded-For` handling in `signup.py` needs changing.
+- Follow a brand-new empty feed in Apple Podcasts on a real iPhone.
+- Prove the keys survive a restart: sign up, deploy, and check the key still
+  works. They live only in SQLite, so the Litestream backup is now essential.
+
+Stop new keys at any time, without a deploy:
+
+```bash
+gcloud run services update briefcast --region us-east1 --update-env-vars="SIGNUPS_OPEN=false"
+```
+
+Revoke a key (abuse, or a lost key, after which they can sign up again):
+
+```bash
+curl -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" -d '{"email": "person@example.com"}' https://briefcast.dev/v1/admin/keys/revoke
+```
 
 ## Before you rely on it: saved files disappear
 

@@ -1,4 +1,7 @@
-"""Paid subscriptions with Stripe: 5 free episodes, then "Briefcast Monthly".
+"""Free episodes, and paid subscriptions with Stripe ("Briefcast Monthly").
+
+During free early access BILLING_ENABLED is off: callers get FREE_EPISODES
+episodes, then a friendly message, and no checkout links are ever made.
 
 How it fits together:
 - A "user" is an API key, stored as its sha256 hash (the "owner", as in
@@ -79,6 +82,11 @@ def account_view(owner: str) -> dict:
 
 
 def limit_message() -> str:
+    if not settings.billing_enabled:
+        return (
+            f"You've used your {settings.free_episodes} free early-access episodes. "
+            "Paid plans are coming soon, and we'll email you."
+        )
     return (
         f"You've used your {settings.free_episodes} free episodes. Subscribe to "
         f"{PRICE_TEXT} to keep going: POST /v1/billing/checkout gives you a payment link."
@@ -117,6 +125,8 @@ def _base() -> str:
 
 def checkout_url(owner: str) -> str:
     """A Stripe Checkout page where this owner subscribes."""
+    if not settings.billing_enabled:
+        raise BillingNotConfigured("Paid plans are coming soon, and we'll email you.")
     params = {
         "mode": "subscription",
         "line_items": [{"price": settings.stripe_price_id, "quantity": 1}],

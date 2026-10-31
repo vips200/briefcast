@@ -59,7 +59,7 @@ class Settings(BaseSettings):
     # Who runs this Briefcast. Sent in the User-Agent when fetching web pages
     # (Wikipedia's policy asks bots for a contact) and listed as the podcast
     # feed's itunes:owner.
-    contact_email: str = "chrisofmel@gmail.com"
+    contact_email: str = "hello@briefcast.dev"
 
     # Abuse limits for the API (the CLI and MCP server run locally and skip them).
     # Most characters one briefing may use: checked on the request's inputs,
@@ -75,15 +75,29 @@ class Settings(BaseSettings):
     # New waitlist signups accepted per rolling hour, from everyone together
     # (the form is public, so this stops a script from filling the table).
     waitlist_limit_per_hour: int = 100
+    # Self-serve sign-up. Set SIGNUPS_OPEN=false to stop new keys at once.
+    signups_open: bool = True
+    # New keys per rolling hour from everyone together, and per day from one
+    # IP address (one /64 for IPv6). The second is kept in memory.
+    signup_limit_per_hour: int = 30
+    signup_limit_per_ip_per_day: int = 3
+    # Briefings all free keys together may start per rolling 24 hours. This
+    # protects your Gemini bill however many keys exist. 0 turns it off.
+    daily_episode_limit: int = 50
+    # Longest episode a free key may ask for, in minutes.
+    free_max_minutes: int = 5
 
     # --- Billing (Stripe) ---
     # Episodes each API key may make before it needs a subscription.
     # 0 turns the limit off (everyone is unlimited).
-    free_episodes: int = 5
+    free_episodes: int = 10
     # sha256 hashes of API keys that are never limited (e.g. the owner's own),
     # comma separated. Hashes, not keys, so this can be a plain env var. Make
     # one with: python3 -c "import hashlib; print(hashlib.sha256(b'KEY').hexdigest())"
     billing_exempt_keys: str = ""
+    # False while paid plans aren't open: no checkout links, even if Stripe
+    # settings are present. Turn it on when Stripe goes live.
+    billing_enabled: bool = False
     # Stripe. Test mode and live mode differ only in these values (sk_test_
     # vs sk_live_ key, its webhook secret, and the price made in that mode).
     # The two secrets come from Secret Manager on Cloud Run; never print them.

@@ -61,6 +61,12 @@ Each episode's show notes include its summary, 3-5 key points, and links to
 the web pages it was made from.
 
 
+## MCP server
+
+The hosted service's public client is in
+[packages/briefcast-mcp](packages/briefcast-mcp). What follows is the full
+server, run from this folder.
+
 Briefcast includes an MCP server, so an AI agent can make briefings itself. It
 has two tools:
 

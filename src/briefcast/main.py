@@ -15,7 +15,9 @@ Endpoints:
     GET  /                      the public landing page
     GET  /static/sample.mp3     the landing page's sample episode
     GET  /static/demo.mp4       the landing page's demo video (and demo-poster.jpg)
-    POST /waitlist              the landing page's email signup form
+    POST /waitlist              the landing page's "get updates" form
+    POST /signup                the landing page's form that hands out an API key
+    POST /v1/admin/keys/revoke  turn off a sign-up key (exempt keys only)
     GET  /v1/account            your plan and how many free episodes are left
     POST /v1/billing/checkout   a Stripe payment link for Briefcast Monthly
     POST /v1/billing/portal     Stripe's page to cancel or change your card
@@ -24,10 +26,11 @@ Endpoints:
     GET  /health                no auth, for checking the server is up
 
 /v1 and /files need "Authorization: Bearer <key>", where <key> is one of
-BRIEFCAST_API_KEYS in .env. Podcast apps can't send that header, so the
+BRIEFCAST_API_KEYS in .env or a key from POST /signup. Podcast apps can't send that header, so the
 /feed routes are protected by the secret token in their URL instead (see feed.py).
 """
 
+import html
 import logging
 import re
 import secrets
@@ -43,7 +46,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field, HttpUrl, field_validator
 
-from briefcast import __version__, billing, db, feed, jobs
+from briefcast import __version__, billing, db, feed, jobs, signup
 from briefcast.config import settings
 from briefcast.script import clean_project
 
@@ -110,7 +113,8 @@ def require_valid_key(
     valid = False
     for key in settings.api_keys:
         valid |= secrets.compare_digest(token.encode(), key.encode())
-    if not token or not valid:
+    # Sign-up keys are looked up by their hash, which is safe to compare in SQL.
+    if not token or not (valid or db.api_key_is_active(db.owner_id(token))):
         raise HTTPException(
             status_code=401,
             detail="Missing or invalid API key.",
@@ -171,6 +175,28 @@ def check_episode_limit(owner: str) -> None:
         raise HTTPException(status_code=402, detail=billing.limit_message())
 
 
+def check_free_caps(owner: str, minutes: int) -> None:
+    """The extra limits on free keys: episode length, and a shared daily total."""
+    if billing.account_view(owner)["plan"] != "free":
+        return
+    if minutes > settings.free_max_minutes:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Free early-access episodes can be up to {settings.free_max_minutes} "
+            "minutes long.",
+        )
+    limit = settings.daily_episode_limit
+    if limit <= 0:
+        return  # turned off
+    since = (datetime.now(UTC) - timedelta(days=1)).isoformat(timespec="seconds")
+    if db.jobs_since(since, settings.billing_exempt_owners) >= limit:
+        raise HTTPException(
+            status_code=429,
+            detail="Briefcast has reached today's early-access limit. Please try again tomorrow.",
+            headers={"Retry-After": "3600"},
+        )
+
+
 # --- Endpoints ---------------------------------------------------------------
 
 
@@ -222,6 +248,7 @@ def create_briefing(
         response.status_code = 200
         return jobs.job_view(job)
     check_episode_limit(owner)
+    check_free_caps(owner, body.minutes)
     check_rate_limit(owner)
 
     request = body.model_dump(mode="json")  # mode="json" turns HttpUrl into a plain string
@@ -444,7 +471,7 @@ async def join_waitlist(request: Request) -> Response:
     # "website" is a hidden field people never see or fill in, but form-filling
     # bots usually do. Pretend it worked so they don't learn to skip it.
     if form.get("website", [""])[0]:
-        return _waitlist_reply(request, 200, "Thanks! We'll email you when there's a spot.")
+        return _waitlist_reply(request, 200, "Thanks! We'll email you with updates.")
     if len(email) > 254 or not EMAIL_PATTERN.fullmatch(email):
         return _waitlist_reply(request, 422, "Please enter a valid email address.")
 
@@ -456,7 +483,87 @@ async def join_waitlist(request: Request) -> Response:
     # can't be used to check who signed up. The email itself is never logged.
     if db.add_to_waitlist(email):
         _log.info("New waitlist signup.")
-    return _waitlist_reply(request, 200, "Thanks! We'll email you when there's a spot.")
+    return _waitlist_reply(request, 200, "Thanks! We'll email you with updates.")
+
+
+# --- Self-serve sign-up ------------------------------------------------------
+
+SIGNUP_PAGE = """<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Your Briefcast API key</title>
+<style>:root {{ color-scheme: light dark; }}
+body {{ font: 17px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+       max-width: 560px; margin: 0 auto; padding: 48px 16px; }}
+code {{ overflow-wrap: anywhere; }}</style></head>
+<body><h1>Your API key</h1>
+<p><strong>Copy it now. We only store a hash, so we can't show it again.</strong></p>
+<p><code>{key}</code></p>
+<h2>Add Briefcast to Claude Code</h2><p>Run this in your terminal:</p>
+<p><code>{command}</code></p>
+<h2>Follow your feed</h2><p>Open <a href="{setup_url}">your private setup page</a>
+on your iPhone. Your feed fills up once you've made your first episode.</p>
+</body></html>
+"""
+
+
+def _signup_refused(request: Request, status: int, message: str) -> Response:
+    if "application/json" in request.headers.get("accept", ""):
+        return JSONResponse({"ok": False, "message": message}, status_code=status)
+    page = THANKS_PAGE.format(heading="That didn't work", message=html.escape(message))
+    return HTMLResponse(page, status_code=status)
+
+
+@app.post("/signup")
+async def sign_up(request: Request) -> Response:
+    """Hand out a new API key for an email address (a normal form post)."""
+    body = await request.body()
+    if len(body) > MAX_FORM_BYTES:
+        return _signup_refused(request, 413, "That form was too large.")
+    form = parse_qs(body.decode("utf-8", errors="replace"))
+    email = form.get("email", [""])[0].strip().lower()
+
+    # Same trick as the waitlist: bots that fill the hidden field get its
+    # normal-looking answer, and no key.
+    if form.get("website", [""])[0]:
+        return _waitlist_reply(request, 200, "Thanks! We'll email you with updates.")
+    if not settings.signups_open:
+        return _signup_refused(request, 503, "Sign-ups are paused. Please try again later.")
+    if len(email) > 254 or not EMAIL_PATTERN.fullmatch(email):
+        return _signup_refused(request, 422, "Please enter a valid email address.")
+
+    # Every real attempt counts, so repeats can't be used to probe many addresses.
+    if not signup.allow_ip(signup.client_ip(request)):
+        return _signup_refused(request, 429, "Too many sign-ups from here. Try again tomorrow.")
+    since = (datetime.now(UTC) - timedelta(hours=1)).isoformat(timespec="seconds")
+    if db.signups_since(since) >= settings.signup_limit_per_hour:
+        return _signup_refused(request, 429, "Lots of sign-ups right now. Please try again soon.")
+
+    api_key = signup.create_key(email)
+    if api_key is None:
+        return _signup_refused(
+            request,
+            409,
+            f"This email already has a key. Lost it? Write to {settings.contact_email}.",
+        )
+    _log.info("New sign-up.")  # never the email or the key
+    setup_url = feed.setup_url(api_key)
+    command = signup.setup_command(api_key)
+    # The reply holds the key, so it must never be cached, indexed or leaked.
+    headers = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
+               "X-Robots-Tag": "noindex, nofollow"}  # fmt: skip
+    if "application/json" in request.headers.get("accept", ""):
+        return JSONResponse(
+            {"ok": True, "api_key": api_key, "setup_command": command, "setup_url": setup_url},
+            headers=headers,
+        )
+    page = SIGNUP_PAGE.format(
+        key=html.escape(api_key),
+        command=html.escape(command),
+        setup_url=html.escape(setup_url, quote=True),
+    )
+    return HTMLResponse(page, headers=headers)
 
 
 # --- Billing (Stripe) --------------------------------------------------------
@@ -480,6 +587,22 @@ def _stripe_call(fn, owner: str) -> str | None:
         raise HTTPException(
             status_code=502, detail="Stripe didn't answer properly. Please try again."
         ) from None
+
+
+class RevokeRequest(BaseModel):
+    email: str = Field(max_length=254)
+
+
+@app.post("/v1/admin/keys/revoke")
+def revoke_key(body: RevokeRequest, owner: Owner) -> dict:
+    """Turn off a sign-up key (abuse, or a lost key: the email can then sign up
+    again). Only exempt keys may call this; anyone else sees a plain 404."""
+    if not billing.is_exempt(owner):
+        raise HTTPException(status_code=404, detail="Not Found")
+    revoked = db.revoke_api_key(signup.email_key(body.email))
+    if revoked:
+        _log.info("Revoked a sign-up key.")
+    return {"revoked": revoked}
 
 
 @app.post("/v1/billing/checkout")

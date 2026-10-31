@@ -59,6 +59,22 @@ CREATE TABLE IF NOT EXISTS accounts (
 )
 """
 
+# API keys from self-serve sign-up (keys in BRIEFCAST_API_KEYS aren't here).
+# owner is the sha256 of the key, so the key itself is never stored. The feed
+# token can't be recomputed without the key, so its hash is kept for lookups.
+# Revoking clears email_key, which frees that address for a new sign-up.
+API_KEYS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS api_keys (
+    owner           TEXT PRIMARY KEY,
+    email           TEXT NOT NULL,
+    -- the address with Gmail dots and +tags removed: one key per real inbox
+    email_key       TEXT UNIQUE,
+    feed_token_hash TEXT UNIQUE,
+    created_at      TEXT NOT NULL,
+    revoked_at      TEXT
+)
+"""
+
 # Stripe webhook events already handled. Stripe may send one twice.
 STRIPE_EVENTS_SCHEMA = """
 CREATE TABLE IF NOT EXISTS stripe_events (
@@ -92,6 +108,7 @@ def init() -> None:
         conn.execute(SCHEMA)
         conn.execute(WAITLIST_SCHEMA)
         conn.execute(ACCOUNTS_SCHEMA)
+        conn.execute(API_KEYS_SCHEMA)
         conn.execute(STRIPE_EVENTS_SCHEMA)
 
 
@@ -212,6 +229,68 @@ def waitlist_count_since(since: str) -> int:
     return row[0]
 
 
+# --- Self-serve API keys ------------------------------------------------------
+
+
+def add_api_key(owner: str, email: str, email_key: str, feed_token_hash: str) -> bool:
+    """Save a new key. Returns False if this email already has one.
+
+    The UNIQUE constraint decides, so two sign-ups at once can't both get in.
+    """
+    try:
+        with closing(connect()) as conn, conn:
+            conn.execute(
+                "INSERT INTO api_keys (owner, email, email_key, feed_token_hash, created_at)"
+                " VALUES (?, ?, ?, ?, ?)",
+                (owner, email, email_key, feed_token_hash, _now()),
+            )
+    except sqlite3.IntegrityError:
+        return False
+    return True
+
+
+def api_key_is_active(owner: str) -> bool:
+    with closing(connect()) as conn:
+        row = conn.execute(
+            "SELECT 1 FROM api_keys WHERE owner = ? AND revoked_at IS NULL", (owner,)
+        ).fetchone()
+    return row is not None
+
+
+def revoke_api_key(email_key: str) -> bool:
+    """Turn off the key for this address and free the address. False if there's none."""
+    with closing(connect()) as conn, conn:
+        cursor = conn.execute(
+            "UPDATE api_keys SET revoked_at = ?, email_key = NULL WHERE email_key = ?",
+            (_now(), email_key),
+        )
+    return cursor.rowcount == 1
+
+
+def signups_since(since: str) -> int:
+    """How many keys were handed out at or after `since` (for the sign-up limit)."""
+    with closing(connect()) as conn:
+        row = conn.execute(
+            "SELECT COUNT(*) FROM api_keys WHERE created_at >= ?", (since,)
+        ).fetchone()
+    return row[0]
+
+
+def owner_for_feed_token_hash(token_hash: str) -> str | None:
+    with closing(connect()) as conn:
+        row = conn.execute(
+            "SELECT owner FROM api_keys WHERE feed_token_hash = ? AND revoked_at IS NULL",
+            (token_hash,),
+        ).fetchone()
+    return row["owner"] if row else None
+
+
+def set_feed_token_hash(owner: str, token_hash: str) -> None:
+    """Record a rotated feed token. Does nothing for keys from BRIEFCAST_API_KEYS."""
+    with closing(connect()) as conn, conn:
+        conn.execute("UPDATE api_keys SET feed_token_hash = ? WHERE owner = ?", (token_hash, owner))
+
+
 # --- Billing -----------------------------------------------------------------
 
 
@@ -225,6 +304,20 @@ def episode_count(owner: str) -> int:
         row = conn.execute(
             "SELECT COUNT(*) FROM jobs WHERE owner = ? AND status IN ('done', 'queued', 'running')",
             (owner,),
+        ).fetchone()
+    return row[0]
+
+
+def jobs_since(since: str, excluding: set[str]) -> int:
+    """All callers' jobs since `since`, for the daily limit.
+
+    Failed jobs count here (unlike episode_count): they still cost Gemini calls.
+    """
+    marks = ", ".join("?" for _ in excluding)
+    with closing(connect()) as conn:
+        row = conn.execute(
+            f"SELECT COUNT(*) FROM jobs WHERE created_at >= ? AND owner NOT IN ({marks})",
+            (since, *excluding),
         ).fetchone()
     return row[0]
 

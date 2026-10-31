@@ -31,13 +31,20 @@ def test_landing_page():
     assert response.headers["content-type"].startswith("text/html")
     page = response.text
     assert "Your AI agent's work, as a podcast on your iPhone." in page
-    # The sample player sits in the hero, before the waitlist form.
-    assert page.index('src="/static/sample.mp3"') < page.index('action="/waitlist"')
+    # The sample player sits in the hero, before the sign-up form.
+    assert page.index('src="/static/sample.mp3"') < page.index('action="/signup"')
+    assert page.index('action="/signup"') < page.index('action="/waitlist"')
     assert 'src="/static/sample.mp3"' in page
     assert 'action="/waitlist"' in page
     # Locked down: nothing loads from other sites.
     csp = response.headers["content-security-policy"]
     assert "default-src 'none'" in csp and "form-action 'self'" in csp
+
+
+def test_landing_page_talks_about_free_early_access():
+    page = " ".join(client.get("/").text.split())
+    assert "Free early access" in page and "10 free episodes" in page
+    assert "$7" not in page and "5 free" not in page
 
 
 def test_landing_page_never_links_a_feed():

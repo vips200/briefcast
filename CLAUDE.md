@@ -11,8 +11,10 @@ SSRF guard (`safe_http.py`), API size and rate limits, Dockerfile, and
 `DEPLOY.md` for Google Cloud Run (deployed in us-east1, live at
 https://briefcast.dev through a Cloud Run domain mapping, DEPLOY.md step 8). Stage 7: a private
 podcast feed per API key (`feed.py`). Landing page at `/` with a sample
-episode and an email waitlist. Billing (`billing.py`, Stripe, built in test
-mode, not deployed yet): 5 free episodes per API key, then $7/month.
+episode and an email waitlist. Free early access: self-serve sign-up (`signup.py`), 10 free episodes per
+key. Billing (`billing.py`, Stripe, built in test mode, not deployed yet) is
+off (`BILLING_ENABLED`). The public MCP client is `packages/briefcast-mcp`
+(not on PyPI yet).
 
 ## How it will work (planned pipeline)
 
@@ -130,8 +132,8 @@ while editing code; it's off by default because a reload marks running jobs fail
   title, script, `duration_seconds`, `error`, and `audio_url` when done.
 - `GET /files/{id}.mp3` serves the audio. `GET /health` returns `{"ok": true}`.
 - **Auth**: every `/v1` and `/files` route needs `Authorization: Bearer <key>`,
-  with keys from `BRIEFCAST_API_KEYS` (comma separated). No keys set = everyone
-  gets 401. Callers only see their own jobs (others' ids give 404). The DB
+  with keys from `BRIEFCAST_API_KEYS` (comma separated) or from `POST /signup`
+  (looked up by hash in `api_keys`). No keys at all = everyone gets 401. Callers only see their own jobs (others' ids give 404). The DB
   stores a sha256 of the token (`owner`), never the token.
 - **Inputs are text or URLs only**: the API calls `load_sources(...,
   allow_files=False)`, so a path like `.env` is treated as text, never read.
@@ -211,6 +213,8 @@ while editing code; it's off by default because a reload marks running jobs fail
 - `GET|HEAD /static/demo.mp4` and `/static/demo-poster.jpg`: the "Hear a real
   episode" video under the hero (16 MB, public, Range works). The poster is
   a frame of the video, taken with ffmpeg at 60s.
+- The page's main form posts to `/signup` (see below); the waitlist is now
+  the smaller "keep me posted" form under it.
 - `POST /waitlist` takes a normal form post (`email`, plus a hidden `website`
   honeypot), parsed with `parse_qs` so we don't need python-multipart. With
   `Accept: application/json` it answers JSON (the page's script), otherwise a
@@ -221,12 +225,53 @@ while editing code; it's off by default because a reload marks running jobs fail
   `sqlite3 data/briefcast.db "SELECT * FROM waitlist"` (on Cloud Run the
   database lives in Litestream's backup).
 
+## Self-serve sign-up (`signup.py`)
+
+- `POST /signup` (form post like `/waitlist`, same honeypot) makes a key
+  (`bc_` + 32 random bytes) and returns it once, with `setup_command` and
+  `setup_url`. JSON for the page's script, a small no-store page otherwise.
+  The key itself is never stored or logged.
+- `api_keys` table: `owner` (sha256 of the key, so jobs, billing and feeds
+  work unchanged), `email`, `email_key` (lowercased, no +tag, no Gmail dots;
+  UNIQUE, one key per inbox), `feed_token_hash`, `created_at`, `revoked_at`.
+  A repeat email gets 409. Keys can't be shown again.
+- Limits: `SIGNUP_LIMIT_PER_IP_PER_DAY` (3, in memory, so no IPs are stored;
+  the last `X-Forwarded-For` entry, IPv6 per /64), `SIGNUP_LIMIT_PER_HOUR`
+  (30, everyone, from the database), `SIGNUPS_OPEN=false` stops new keys.
+- Free keys also get: `FREE_MAX_MINUTES` (5, else 422) and
+  `DAILY_EPISODE_LIMIT` (50 jobs per rolling 24h from all non-exempt keys,
+  failed jobs included; over that free keys get 429; 0 = off).
+- `POST /v1/admin/keys/revoke {email}` (exempt keys only, others get 404)
+  revokes a key and frees the email. Also the fix for a lost key: they sign
+  up again and get a new feed and a new count of 10.
+- Emails to contact: `SELECT email FROM api_keys UNION SELECT email FROM
+  waitlist`. Nothing sends email automatically.
+- Tests are in `test_signup.py`.
+
+## Public MCP client (`packages/briefcast-mcp`)
+
+A separate small package (httpx + mcp only, its own `pyproject.toml` and
+tests) so the server code stays private. Install line:
+`claude mcp add briefcast --scope user --env BRIEFCAST_API_KEY=... -- uvx
+briefcast-mcp`. Never suggest `--scope project`: that commits the key.
+It posts to `BRIEFCAST_API_URL` (default https://briefcast.dev), polls for up
+to 15 minutes, then returns `status: "still_working"` so agents don't retry
+and spend a second episode. It saves no files. Project names work as in
+`mcp_server.py`. Run its tests with
+`uv run --directory packages/briefcast-mcp pytest`.
+
 ## Billing (`billing.py`, Stripe)
+
+**Off during free early access**: with `BILLING_ENABLED` false (the default)
+the 402 uses the friendly early-access message and `/v1/billing/checkout`
+answers 503, even if Stripe settings are present. `mcp_server.py` passes that
+402 message on when checkout fails. The rest of this section is what happens
+once it's on.
 
 - A user is an API key, known only by its hash (`owner`), so self-serve
   sign-up can hand out keys later without touching billing.
 - **Limit**: `POST /v1/briefings` answers **402** once a free owner has
-  `FREE_EPISODES` (5, 0 = off) episodes: `db.episode_count` counts done,
+  `FREE_EPISODES` (10, 0 = off) episodes: `db.episode_count` counts done,
   queued and running jobs (not failed). Checked after the idempotency
   repeat and before the rate limit. `BILLING_EXEMPT_KEYS` = sha256 hashes
   of unlimited keys (the owner's own).
@@ -391,6 +436,7 @@ briefcast/
 │   ├── safe_http.py     # HTTP that refuses private/local addresses (SSRF guard)
 │   ├── feed.py          # Stage 7: private podcast feed (tokens, episodes, RSS)
 │   ├── billing.py       # Stripe: free episode limit, checkout, webhook
+│   ├── signup.py        # self-serve API keys: email -> key, limits
 │   ├── static/cover.png # podcast cover art (1400x1400)
 │   ├── static/index.html # the landing page at /
 │   ├── static/sample.mp3 # public sample episode for the landing page
@@ -398,6 +444,7 @@ briefcast/
 │   ├── script.py        # Stage 1: sources -> two-host script via Gemini
 │   ├── audio.py         # Stage 2: script -> mp3 via Gemini TTS + ffmpeg
 │   └── sources.py       # Stage 3: text / files / URLs -> source texts
+├── packages/briefcast-mcp/ # the public MCP client, published separately to PyPI
 ├── scripts/make_cover.py # draws static/cover.png (run with --with pillow)
 ├── samples/             # example inputs for trying things out
 │   ├── heat_pumps.txt   # two articles, split by ---

@@ -14,3 +14,4 @@ data/
 .ruff_cache/
 .DS_Store
 .claude/
+packages/
