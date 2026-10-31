@@ -210,8 +210,7 @@ def write_episode(
 _episode_cache: dict[Path, dict] = {}
 
 
-def episodes(owner: str) -> list[dict]:
-    """This owner's episodes, newest first, at most MAX_EPISODES."""
+def _owner_episodes(owner: str) -> list[dict]:
     found = []
     for path in settings.output_dir.glob(f"*{EPISODE_SUFFIX}"):
         if path not in _episode_cache:
@@ -222,8 +221,33 @@ def episodes(owner: str) -> list[dict]:
         episode = _episode_cache[path]
         if episode.get("owner") == owner:
             found.append(episode)
-    found.sort(key=lambda e: e["created_at"], reverse=True)
-    return found[:MAX_EPISODES]
+    return found
+
+
+def episodes(owner: str) -> list[dict]:
+    """This owner's episodes, newest first, at most MAX_EPISODES."""
+    return sorted(_owner_episodes(owner), key=lambda e: e["created_at"], reverse=True)[
+        :MAX_EPISODES
+    ]
+
+
+def delete_owner_files(owner: str, job_ids: list[str]) -> int:
+    """Delete this owner's audio, episode files and feed settings. Returns the file count.
+
+    job_ids come from SQLite. The episode files are searched too, in case a
+    database restore lost some jobs: the feed is built from those files alone.
+    """
+    ids = {*job_ids, *(e["id"] for e in _owner_episodes(owner))}
+    paths = [_settings_path(owner)]
+    for job_id in ids:
+        paths += [mp3_path(job_id), episode_path(job_id)]
+    deleted = 0
+    for path in paths:
+        _episode_cache.pop(path, None)
+        if path.exists():
+            path.unlink()
+            deleted += 1
+    return deleted
 
 
 def episode_for(owner: str, job_id: str) -> dict | None:

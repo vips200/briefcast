@@ -76,6 +76,19 @@ def test_privacy_policy_matches_what_the_code_does():
     assert "Gemini" in page and "Google Cloud" in page
 
 
+@pytest.mark.parametrize("path", ["/privacy", "/terms"])
+def test_legal_pages_say_who_runs_it_and_for_whom(path):
+    page = " ".join(client.get(path).text.split())
+    assert "Chris Rossi, a sole proprietor" in page
+    assert "intended for users in the United States" in page
+
+
+def test_terms_name_florida_law_and_privacy_promises_unsubscribe():
+    assert "laws of the State of Florida, USA" in client.get("/terms").text
+    privacy = " ".join(client.get("/privacy").text.split())
+    assert "Every email will include an unsubscribe line" in privacy
+
+
 def test_terms_match_the_free_limits():
     page = " ".join(client.get("/terms").text.split())
     assert f"{type(settings)(_env_file=None).free_episodes} free episodes" in page

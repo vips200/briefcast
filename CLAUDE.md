@@ -270,8 +270,20 @@ and spend a second episode. It saves no files. Project names work as in
   `webhook_url` in the `request` of done and failed jobs (`db.delete_old_inputs`,
   with `secure_delete`). Audio, scripts, show notes and job records stay.
   The policy promises 30 days, and a test ties the two together.
-- Deleting someone's data on request is manual for now: only revoking a key
-  has an endpoint.
+- `POST /v1/admin/users/delete {email}` or `{key_hash}` (exempt keys only,
+  others get 404; `signup.delete_user`) is how privacy requests are done. It
+  turns off the key, drops queued jobs, then deletes the mp3s, episode files,
+  feed settings, then the rows in `jobs`, `accounts`, `api_keys` and
+  `waitlist`. Rerunning it finishes a partial delete. 409 if an episode is
+  running (try again) or for an exempt or `BRIEFCAST_API_KEYS` key. It can't
+  be undone. Someone deleted can sign up again and gets 10 new episodes.
+- Run by Chris Rossi (sole proprietor), for US users, under Florida law: both
+  pages say so.
+- **Every email to users or the waitlist must end with this unsubscribe line**
+  (nothing sends email automatically yet, so this is for hand-sent ones and
+  any future sender): "Don't want these emails? Reply 'unsubscribe' or write
+  to hello@briefcast.dev and we'll take you off the list." Marketing emails
+  also need a postal address (CAN-SPAM).
 
 ## Billing (`billing.py`, Stripe)
 

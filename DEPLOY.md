@@ -395,6 +395,16 @@ Revoke a key (abuse, or a lost key, after which they can sign up again):
 curl -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" -d '{"email": "person@example.com"}' https://briefcast.dev/v1/admin/keys/revoke
 ```
 
+Delete everything about a user, for a privacy request. **This can't be undone**,
+and it works by email or, with `key_hash`, by the sha256 of their key:
+
+```bash
+curl -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" -d '{"email": "person@example.com"}' https://briefcast.dev/v1/admin/users/delete
+```
+
+Emails you send to users or the waitlist must end with the unsubscribe line
+in `CLAUDE.md`, and marketing emails also need a postal address.
+
 ## Before you rely on it: saved files disappear
 
 Cloud Run containers have no lasting disk. Anything the app writes, meaning

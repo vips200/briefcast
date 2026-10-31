@@ -52,6 +52,65 @@ def create_key(email: str) -> str | None:
     return api_key if saved else None
 
 
+# --- Deleting a user ---------------------------------------------------------
+
+
+class UserBusy(Exception):
+    """An episode is being made, and it would write its files after we finish."""
+
+
+class ProtectedUser(Exception):
+    """An exempt key or a key from BRIEFCAST_API_KEYS: not deletable from here."""
+
+
+def _owners_for(email: str) -> list[str]:
+    # Compared in Python because revoking clears email_key, and an address may
+    # have had several keys. There are few enough rows for this to be cheap.
+    wanted = email_key(email)
+    return [r["owner"] for r in db.api_key_rows() if email_key(r["email"]) == wanted]
+
+
+def delete_user(email: str | None = None, owner: str | None = None) -> dict:
+    """Delete everything we hold on a user, found by email or by key hash.
+
+    Files go before database rows, so if a step fails, running this again
+    finishes the job. The key is turned off first, so nothing new can start.
+    Backups and Google's logs age out by themselves (see the Privacy Policy).
+    """
+    if owner:
+        rows = [r for r in db.api_key_rows() if r["owner"] == owner]
+        owners, emails = [owner], [r["email"] for r in rows]
+    else:
+        owners, emails = _owners_for(email), [email]
+
+    protected = settings.billing_exempt_owners | {db.owner_id(k) for k in settings.api_keys}
+    if protected & set(owners):
+        raise ProtectedUser("That's an exempt or configured key. Remove it from the settings.")
+
+    for each in owners:
+        db.revoke_owner(each)
+        db.delete_queued_jobs(each)
+    all_jobs = {each: db.jobs_of(each) for each in owners}
+    if any(j["status"] == "running" for jobs in all_jobs.values() for j in jobs):
+        raise UserBusy("An episode is being made. The key is off; try again in a few minutes.")
+
+    wanted = {email_key(e) for e in emails}
+    on_waitlist = [e for e in db.waitlist_emails() if email_key(e) in wanted]
+    db.delete_from_waitlist(on_waitlist)
+
+    keys = sum(1 for r in db.api_key_rows() if r["owner"] in owners)
+    files = 0
+    for each, jobs in all_jobs.items():
+        files += feed.delete_owner_files(each, [j["id"] for j in jobs])
+        db.delete_owner_rows(each)
+    return {
+        "keys_deleted": keys,
+        "jobs_deleted": sum(len(jobs) for jobs in all_jobs.values()),
+        "files_deleted": files,
+        "waitlist_deleted": len(on_waitlist),
+    }
+
+
 # --- Per-IP limit ------------------------------------------------------------
 # In memory, like the feed's rate limit: no IP address is ever stored, and with
 # one Cloud Run instance that's enough. A restart resets the counts, which is

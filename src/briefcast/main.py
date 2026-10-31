@@ -19,6 +19,7 @@ Endpoints:
     POST /waitlist              the landing page's "get updates" form
     POST /signup                the landing page's form that hands out an API key
     POST /v1/admin/keys/revoke  turn off a sign-up key (exempt keys only)
+    POST /v1/admin/users/delete delete everything about a user (exempt keys only)
     GET  /v1/account            your plan and how many free episodes are left
     POST /v1/billing/checkout   a Stripe payment link for Briefcast Monthly
     POST /v1/billing/portal     Stripe's page to cancel or change your card
@@ -620,6 +621,31 @@ def revoke_key(body: RevokeRequest, owner: Owner) -> dict:
     if revoked:
         _log.info("Revoked a sign-up key.")
     return {"revoked": revoked}
+
+
+class DeleteUserRequest(BaseModel):
+    email: str | None = Field(default=None, max_length=254)
+    # The sha256 of their API key, for someone who has no email on file.
+    key_hash: str | None = Field(default=None, pattern=r"^[0-9a-fA-F]{64}$")
+
+
+@app.post("/v1/admin/users/delete")
+def delete_user(body: DeleteUserRequest, owner: Owner) -> dict:
+    """Delete a user's key, email, jobs, episodes, audio and feed (for privacy
+    requests). Send email or key_hash, not both. This can't be undone. Only
+    exempt keys may call this; anyone else sees a plain 404."""
+    if not billing.is_exempt(owner):
+        raise HTTPException(status_code=404, detail="Not Found")
+    if bool(body.email) == bool(body.key_hash):
+        raise HTTPException(status_code=422, detail="Send either email or key_hash.")
+    email = body.email.strip().lower() if body.email else None
+    target = body.key_hash.lower() if body.key_hash else None
+    try:
+        result = signup.delete_user(email=email, owner=target)
+    except (signup.UserBusy, signup.ProtectedUser) as e:
+        raise HTTPException(status_code=409, detail=str(e)) from None
+    _log.info("Deleted a user: %s", result)  # counts only, never who
+    return result
 
 
 @app.post("/v1/billing/checkout")

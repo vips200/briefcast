@@ -288,6 +288,55 @@ def revoke_api_key(email_key: str) -> bool:
     return cursor.rowcount == 1
 
 
+def revoke_owner(owner: str) -> None:
+    """Turn off this caller's key right away. Safe to run twice."""
+    with closing(connect()) as conn, conn:
+        conn.execute(
+            "UPDATE api_keys SET revoked_at = COALESCE(revoked_at, ?), email_key = NULL"
+            " WHERE owner = ?",
+            (_now(), owner),
+        )
+
+
+def api_key_rows() -> list[dict]:
+    """Every sign-up's owner and email, revoked ones too."""
+    with closing(connect()) as conn:
+        return [dict(r) for r in conn.execute("SELECT owner, email FROM api_keys")]
+
+
+def waitlist_emails() -> list[str]:
+    with closing(connect()) as conn:
+        return [r["email"] for r in conn.execute("SELECT email FROM waitlist")]
+
+
+def jobs_of(owner: str) -> list[dict]:
+    """This caller's job ids and statuses."""
+    with closing(connect()) as conn:
+        rows = conn.execute("SELECT id, status FROM jobs WHERE owner = ?", (owner,))
+        return [dict(r) for r in rows]
+
+
+def delete_queued_jobs(owner: str) -> None:
+    """The worker skips a job whose row is gone, so these will never start."""
+    with closing(connect()) as conn, conn:
+        conn.execute("DELETE FROM jobs WHERE owner = ? AND status = 'queued'", (owner,))
+
+
+def delete_owner_rows(owner: str) -> None:
+    """Remove this caller from every table. All or nothing: it's one transaction."""
+    with closing(connect()) as conn, conn:
+        conn.execute("PRAGMA secure_delete = ON")  # overwrite, don't just mark as free
+        for table in ("jobs", "accounts", "api_keys"):
+            # Table names come from the line above, never from a request.
+            conn.execute(f"DELETE FROM {table} WHERE owner = ?", (owner,))
+
+
+def delete_from_waitlist(emails: list[str]) -> None:
+    with closing(connect()) as conn, conn:
+        conn.execute("PRAGMA secure_delete = ON")
+        conn.executemany("DELETE FROM waitlist WHERE email = ?", [(e,) for e in emails])
+
+
 def signups_since(since: str) -> int:
     """How many keys were handed out at or after `since` (for the sign-up limit)."""
     with closing(connect()) as conn:
