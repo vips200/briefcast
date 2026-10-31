@@ -277,7 +277,7 @@ and spend a second episode. It saves no files. Project names work as in
   `waitlist`. Rerunning it finishes a partial delete. 409 if an episode is
   running (try again) or for an exempt or `BRIEFCAST_API_KEYS` key. It can't
   be undone. Someone deleted can sign up again and gets 10 new episodes.
-- Run by Chris Rossi (sole proprietor), for US users, under Florida law: both
+- Run by Terry Rossi (sole proprietor), for US users, under Florida law: both
   pages say so.
 - **Every email to users or the waitlist must end with this unsubscribe line**
   (nothing sends email automatically yet, so this is for hand-sent ones and

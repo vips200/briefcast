@@ -79,7 +79,7 @@ def test_privacy_policy_matches_what_the_code_does():
 @pytest.mark.parametrize("path", ["/privacy", "/terms"])
 def test_legal_pages_say_who_runs_it_and_for_whom(path):
     page = " ".join(client.get(path).text.split())
-    assert "Chris Rossi, a sole proprietor" in page
+    assert "Terry Rossi, a sole proprietor" in page
     assert "intended for users in the United States" in page
 
 
