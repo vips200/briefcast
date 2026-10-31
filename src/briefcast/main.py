@@ -15,6 +15,7 @@ Endpoints:
     GET  /                      the public landing page
     GET  /static/sample.mp3     the landing page's sample episode
     GET  /static/demo.mp4       the landing page's demo video (and demo-poster.jpg)
+    GET  /privacy, /terms       the Privacy Policy and Terms of Service
     POST /waitlist              the landing page's "get updates" form
     POST /signup                the landing page's form that hands out an API key
     POST /v1/admin/keys/revoke  turn off a sign-up key (exempt keys only)
@@ -386,6 +387,8 @@ def get_cover() -> FileResponse:
 
 STATIC_DIR = Path(__file__).parent / "static"
 LANDING_PAGE = (STATIC_DIR / "index.html").read_text()
+PRIVACY_PAGE = (STATIC_DIR / "privacy.html").read_text()
+TERMS_PAGE = (STATIC_DIR / "terms.html").read_text()
 # The sample episode was made by Briefcast from samples/agent_run.log, a
 # made-up agent run. It's public on purpose and has nothing to do with any
 # real feed, so the page never needs a feed URL or token.
@@ -405,10 +408,24 @@ LANDING_CSP = (
 
 @app.api_route("/", methods=["GET", "HEAD"], response_class=HTMLResponse)
 def landing_page() -> HTMLResponse:
+    return _public_page(LANDING_PAGE)
+
+
+def _public_page(page: str) -> HTMLResponse:
     return HTMLResponse(
-        LANDING_PAGE,
+        page,
         headers={"Cache-Control": "public, max-age=300", "Content-Security-Policy": LANDING_CSP},
     )
+
+
+@app.api_route("/privacy", methods=["GET", "HEAD"], response_class=HTMLResponse)
+def privacy_page() -> HTMLResponse:
+    return _public_page(PRIVACY_PAGE)
+
+
+@app.api_route("/terms", methods=["GET", "HEAD"], response_class=HTMLResponse)
+def terms_page() -> HTMLResponse:
+    return _public_page(TERMS_PAGE)
 
 
 @app.api_route("/static/sample.mp3", methods=["GET", "HEAD"], response_class=FileResponse)

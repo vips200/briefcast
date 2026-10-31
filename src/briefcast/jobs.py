@@ -13,6 +13,7 @@ import logging
 import queue
 import threading
 import time
+from datetime import UTC, datetime, timedelta
 
 import httpx
 
@@ -27,9 +28,11 @@ log = logging.getLogger("briefcast.jobs")
 
 WEBHOOK_TIMEOUT = 10  # seconds per attempt
 WEBHOOK_ATTEMPTS = 2  # the first try plus one retry
+CLEANUP_SECONDS = 6 * 3600  # how often to look for inputs past their retention
 
 _queue: queue.Queue[str] = queue.Queue()
 _worker: threading.Thread | None = None
+_cleaner: threading.Thread | None = None
 
 
 def job_view(job: dict) -> dict:
@@ -190,6 +193,27 @@ def _work_forever() -> None:
             log.exception("Worker error on job %s", job_id)
 
 
+def delete_old_inputs() -> int:
+    """Delete the text of finished jobs older than input_retention_days."""
+    days = settings.input_retention_days
+    if days <= 0:
+        return 0  # turned off
+    before = (datetime.now(UTC) - timedelta(days=days)).isoformat(timespec="seconds")
+    deleted = db.delete_old_inputs(before)
+    if deleted:
+        log.info("Deleted the stored inputs of %d old job(s)", deleted)
+    return deleted
+
+
+def _clean_forever() -> None:
+    while True:
+        time.sleep(CLEANUP_SECONDS)
+        try:
+            delete_old_inputs()
+        except Exception:
+            log.exception("Couldn't delete old inputs")
+
+
 def start() -> None:
     """Called once when the server starts.
 
@@ -198,15 +222,22 @@ def start() -> None:
        (We don't rerun it automatically, since it may already have used
        Gemini credits.)
     3. Put jobs that never started back on the queue.
-    4. Start the worker thread (a daemon, so it never blocks shutdown).
+    4. Delete inputs past their retention, now and every few hours after.
+       Doing it at startup matters: Cloud Run may stop an idle server, so a
+       long sleep alone might never finish.
+    5. Start the worker threads (daemons, so they never block shutdown).
     """
-    global _worker
+    global _worker, _cleaner
     db.init()
     for job_id in db.fail_interrupted_jobs():
         log.warning("Job %s was interrupted by a restart; marked failed", job_id)
         notify_webhook(job_id)
     for job_id in db.queued_job_ids():
         enqueue(job_id)
+    delete_old_inputs()
+    if _cleaner is None or not _cleaner.is_alive():
+        _cleaner = threading.Thread(target=_clean_forever, name="briefcast-cleaner", daemon=True)
+        _cleaner.start()
     if _worker is None or not _worker.is_alive():
         _worker = threading.Thread(target=_work_forever, name="briefcast-worker", daemon=True)
         _worker.start()

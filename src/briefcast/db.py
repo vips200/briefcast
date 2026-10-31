@@ -211,6 +211,27 @@ def queued_job_ids() -> list[str]:
         return [r["id"] for r in rows]
 
 
+def delete_old_inputs(before: str) -> int:
+    """Blank the text people sent in finished jobs created before `before`.
+
+    Keeps the rest of the request, since job_view shows its mode and minutes.
+    Every request has at least one input, so an empty list means already done.
+    Unfinished jobs are skipped: they still need their inputs. Returns how
+    many jobs changed.
+    """
+    with closing(connect()) as conn, conn:
+        # Otherwise SQLite only marks the old text as free space in the file.
+        conn.execute("PRAGMA secure_delete = ON")
+        cursor = conn.execute(
+            "UPDATE jobs SET request = json_set(request, '$.inputs', json('[]'),"
+            " '$.focus', NULL, '$.webhook_url', NULL)"
+            " WHERE created_at < ? AND status IN ('done', 'failed')"
+            " AND json_array_length(request, '$.inputs') > 0",
+            (before,),
+        )
+    return cursor.rowcount
+
+
 def add_to_waitlist(email: str) -> bool:
     """Save a waitlist signup. Returns False if the email was already on it."""
     with closing(connect()) as conn, conn:

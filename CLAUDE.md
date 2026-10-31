@@ -260,6 +260,19 @@ and spend a second episode. It saves no files. Project names work as in
 `mcp_server.py`. Run its tests with
 `uv run --directory packages/briefcast-mcp pytest`.
 
+## Privacy, terms and retention
+
+- `GET|HEAD /privacy` and `/terms` serve `static/privacy.html` and `terms.html`
+  (the landing page's CSP and cache). They describe what the code really does:
+  when storage, logging, sharing or free limits change, update them too.
+- `jobs.delete_old_inputs` runs at startup and every 6 hours. After
+  `INPUT_RETENTION_DAYS` (30, 0 = off) it blanks `inputs`, `focus` and
+  `webhook_url` in the `request` of done and failed jobs (`db.delete_old_inputs`,
+  with `secure_delete`). Audio, scripts, show notes and job records stay.
+  The policy promises 30 days, and a test ties the two together.
+- Deleting someone's data on request is manual for now: only revoking a key
+  has an endpoint.
+
 ## Billing (`billing.py`, Stripe)
 
 **Off during free early access**: with `BILLING_ENABLED` false (the default)
@@ -439,6 +452,7 @@ briefcast/
 │   ├── signup.py        # self-serve API keys: email -> key, limits
 │   ├── static/cover.png # podcast cover art (1400x1400)
 │   ├── static/index.html # the landing page at /
+│   ├── static/privacy.html, terms.html # the legal pages
 │   ├── static/sample.mp3 # public sample episode for the landing page
 │   ├── static/demo.mp4  # public demo video for the landing page (+ demo-poster.jpg)
 │   ├── script.py        # Stage 1: sources -> two-host script via Gemini

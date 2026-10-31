@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Privacy Policy - Briefcast</title>
+<meta name="description" content="What Briefcast collects, where it goes, and how to delete it.">
+<link rel="icon" href="/static/cover.png">
+<style>
+  /* Same palette as the landing page. */
+  :root { color-scheme: light dark; --bg: #f6f5fb; --card: #fff; --text: #1d1b2e;
+          --muted: #5d5a73; --accent: #5b3fd1; --border: #e2dff0; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #14132a; --card: #1f1d3a; --text: #f1effa; --muted: #b9b5d6;
+            --accent: #9b85ff; --border: #34315a; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 17px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+         -webkit-text-size-adjust: 100%; }
+  a { color: var(--accent); }
+  main { max-width: 680px; margin: 0 auto; padding: 32px 16px 48px; }
+  h1 { font-size: 2rem; line-height: 1.2; margin: 16px 0 4px; }
+  h2 { font-size: 1.2rem; line-height: 1.3; margin: 32px 0 8px; }
+  .updated { color: var(--muted); margin: 0 0 24px; }
+  li { margin-bottom: 6px; }
+  footer { max-width: 680px; margin: 0 auto; padding: 0 16px 48px; color: var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <a href="/">Briefcast</a>
+  <h1>Privacy Policy</h1>
+  <p class="updated">Early access - last updated October 31, 2026</p>
+
+  <p>Briefcast turns text, web pages and AI agent logs into short podcast episodes. This page
+    explains what we keep, where it goes, and how to remove it. Questions? Write to
+    <a href="mailto:hello@briefcast.dev">hello@briefcast.dev</a>.</p>
+
+  <h2>The short version</h2>
+  <ul>
+    <li>We never sell your data, and there are no ads.</li>
+    <li>The text you send goes to Google's Gemini to make your episode.</li>
+    <li>We delete that text automatically after 30 days. Your episodes stay.</li>
+    <li>Your feed is a private link, so treat it like a password.</li>
+    <li>Email us any time to delete your data or your key.</li>
+  </ul>
+
+  <h2>What we collect</h2>
+  <ul>
+    <li><strong>Your email address</strong>, when you sign up or ask for updates (the waitlist).
+      It's how we manage your key and tell you about Briefcast, including paid plans.</li>
+    <li><strong>A hash of your API key.</strong> We never store the key itself, which is why we
+      can't show it to you again. We keep a hash of your private feed link in the same way.</li>
+    <li><strong>What you send to make an episode</strong>: session text, agent logs, other text,
+      web addresses, the content of those web pages while we work on the episode, any focus
+      you ask for, and a webhook address if you set one. Your AI agent decides what it sends
+      for you, and that can include code, file paths or anything else in your session.</li>
+    <li><strong>What we make from it</strong>: the mp3 audio, the script, the title, the summary,
+      key points, links to source web pages and the project name. Scripts and show notes are
+      based on what you sent, so they can repeat details from it.</li>
+    <li><strong>Job records</strong>: when each episode was made, its status, and any error
+      message. We use these to count your free episodes.</li>
+    <li><strong>Feed settings</strong>: your feed's title and how many times you've replaced its
+      link.</li>
+    <li><strong>Technical logs.</strong> Google Cloud records requests to our service, including
+      IP address, time and address requested. That address can include your private feed link.
+      To slow down automated sign-ups, we also count attempts per IP address in memory for up
+      to a day, and we don't save those counts.</li>
+  </ul>
+  <p>Our website uses no cookies and no analytics.</p>
+
+  <h2>Where it goes</h2>
+  <ul>
+    <li><strong>Google Cloud</strong> runs Briefcast. Our service, audio files and database
+      backups are on Google Cloud Run and Google Cloud Storage in the United States.</li>
+    <li><strong>Google's Gemini API</strong> writes and voices your episode, so your text and the
+      script go to Google. We use Gemini's paid tier. Under
+      <a href="https://ai.google.dev/gemini-api/terms">Google's terms</a>, Google doesn't use
+      paid prompts or responses to improve its products. It does log them for a limited time
+      to detect misuse, and they may be briefly stored or cached in any country where Google
+      has facilities.</li>
+    <li><strong>Websites you point us to.</strong> When you send a web address, we fetch that
+      page, so the site sees a request from Briefcast.</li>
+    <li><strong>Your webhook address</strong>, if you set one, receives your episode's details.</li>
+    <li><strong>Your podcast app.</strong> When you add your feed, that app and the company behind
+      it can read the feed and your episodes.</li>
+  </ul>
+  <p>We never sell your data. We share it only with the services above, or if the law requires
+    us to.</p>
+
+  <h2>How long we keep it</h2>
+  <ul>
+    <li><strong>What you send</strong> (text, logs, web addresses, focus and webhook address):
+      deleted automatically 30 days after the episode was requested. Our database backups may
+      hold a copy for a short time after that.</li>
+    <li><strong>Episodes</strong> (audio, script, title and show notes): kept so your feed keeps
+      working, until you ask us to delete them.</li>
+    <li><strong>Your email, key hash and job records</strong>: kept until you ask us to delete
+      them.</li>
+    <li><strong>Google Cloud request logs</strong>: kept for a limited time under Google Cloud's
+      settings, then deleted by Google.</li>
+  </ul>
+
+  <h2>Your private feed</h2>
+  <p>Your feed and its episodes are reached through a secret link. There's no login, so anyone
+    who has the link can listen. We mark feeds so Apple won't list them publicly. If a link
+    leaks, you can replace it, and the old one stops working right away.</p>
+
+  <h2>Deleting your data or key</h2>
+  <p>Email <a href="mailto:hello@briefcast.dev">hello@briefcast.dev</a> from the address you
+    signed up with and tell us what you'd like removed: your key, your email, your episodes, or
+    everything. We can also send you a copy of what we hold. If you've lost your key, we can
+    turn it off so you can sign up again.</p>
+
+  <h2>Keeping things safe</h2>
+  <p>Please leave passwords, API keys and other secrets out of what you send. Our own logs are
+    built to leave out your email address, your key and your session text, though an error
+    message can sometimes include a web address you sent. No service can promise perfect
+    security.</p>
+
+  <h2>Who can use Briefcast</h2>
+  <p>You must be 18 or older. If we learn that someone younger has signed up, we'll delete
+    their data.</p>
+
+  <h2>Changes</h2>
+  <p>Briefcast is in early access, so this page will change, for example when paid plans open.
+    We'll update the date at the top, and we'll email you about big changes.</p>
+</main>
+<footer><a href="/privacy">Privacy Policy</a> · <a href="/terms">Terms of Service</a></footer>
+</body>
+</html>

@@ -75,6 +75,10 @@ class Settings(BaseSettings):
     # New waitlist signups accepted per rolling hour, from everyone together
     # (the form is public, so this stops a script from filling the table).
     waitlist_limit_per_hour: int = 100
+    # Days to keep the text people send (inputs and focus, plus webhook URLs).
+    # After that it's deleted; audio, scripts and show notes stay. The Privacy
+    # Policy (static/privacy.html) promises 30, so change them together. 0 = keep.
+    input_retention_days: int = 30
     # Self-serve sign-up. Set SIGNUPS_OPEN=false to stop new keys at once.
     signups_open: bool = True
     # New keys per rolling hour from everyone together, and per day from one

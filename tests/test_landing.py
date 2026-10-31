@@ -47,6 +47,41 @@ def test_landing_page_talks_about_free_early_access():
     assert "$7" not in page and "5 free" not in page
 
 
+def test_landing_page_links_the_legal_pages():
+    page = " ".join(client.get("/").text.split())
+    footer = page[page.index("<footer>") :]
+    assert 'href="/privacy"' in footer and 'href="/terms"' in footer
+    assert page.index('action="/signup"') < page.index("By signing up you agree to the")
+    assert page.index("By signing up you agree to the") < page.index('action="/waitlist"')
+
+
+@pytest.mark.parametrize(
+    ("path", "title"), [("/privacy", "Privacy Policy"), ("/terms", "Terms of Service")]
+)
+def test_legal_pages(path, title):
+    response = client.get(path)
+    assert response.status_code == 200
+    assert f"<h1>{title}</h1>" in response.text
+    assert "Early access - last updated October 31, 2026" in response.text
+    assert "hello@briefcast.dev" in response.text
+    assert "default-src 'none'" in response.headers["content-security-policy"]
+    assert client.head(path).status_code == 200
+
+
+def test_privacy_policy_matches_what_the_code_does():
+    page = " ".join(client.get("/privacy").text.split())
+    assert f"deleted automatically {settings.input_retention_days} days" in page
+    assert settings.input_retention_days == 30
+    assert "We never sell your data" in page
+    assert "Gemini" in page and "Google Cloud" in page
+
+
+def test_terms_match_the_free_limits():
+    page = " ".join(client.get("/terms").text.split())
+    assert f"{type(settings)(_env_file=None).free_episodes} free episodes" in page
+    assert "up to 5 minutes each" in page and "18 or older" in page
+
+
 def test_landing_page_never_links_a_feed():
     # The page is public, so it must not contain any feed URL or token.
     page = client.get("/").text

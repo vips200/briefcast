@@ -106,6 +106,7 @@
   #result pre { margin: 8px 0; padding: 12px; border-radius: 10px; background: var(--soft);
                 font: 0.85em ui-monospace, SFMono-Regular, Menlo, monospace;
                 white-space: pre-wrap; overflow-wrap: anywhere; }
+  .agree { color: var(--muted); font-size: 0.9rem; margin: 4px 0 0; }
   .updates { margin-top: 48px; }
   .updates p { color: var(--muted); margin: 0 0 12px; }
 
@@ -198,8 +199,9 @@
           connector), and a podcast app.</p></details>
       <details><summary>Where does my session go?</summary>
         <p>To Briefcast, which uses Google's Gemini to write and voice the episode. Code is
-          described, never read out. We keep your episodes and the text behind them so your
-          feed keeps working, so leave out anything secret.</p></details>
+          described, never read out. We delete the text you send after 30 days and keep your
+          episodes, so your feed keeps working. Please leave out anything secret. More in our
+          <a href="/privacy">Privacy Policy</a>.</p></details>
       <details><summary>What does it cost?</summary>
         <p>Nothing during free early access. Each key gets 10 free episodes, up to 5 minutes
           each, with no card needed.</p></details>
@@ -222,6 +224,8 @@
         <button class="button primary" type="submit">Get my key</button>
       </form>
       <p class="status" role="status" aria-live="polite"></p>
+      <p class="agree">By signing up you agree to the <a href="/terms">Terms</a> and
+        <a href="/privacy">Privacy Policy</a>.</p>
 
       <!-- Filled in by the script below. The key is only ever on screen, never stored here. -->
       <div class="card" id="result" hidden>
@@ -257,7 +261,8 @@
 </main>
 
 <footer>
-  <div class="wrap">Briefcast</div>
+  <div class="wrap">Briefcast · <a href="/privacy">Privacy Policy</a> ·
+    <a href="/terms">Terms of Service</a></div>
 </footer>
 
 <script>
@@ -300,6 +305,7 @@
       document.getElementById("setup").href = data.setup_url;
       document.getElementById("result").hidden = false;
       event.target.hidden = true;
+      document.querySelector(".agree").hidden = true;
     });
   });
 
