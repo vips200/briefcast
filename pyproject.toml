@@ -6,6 +6,8 @@ authors = [
     { name = "Terry Rossi", email = "65513756+vips200@users.noreply.github.com" }
 ]
 requires-python = ">=3.11"
+license = "AGPL-3.0-only"
+license-files = ["LICENSE"]
 dependencies = [
     "fastapi>=0.162.0",
     "google-genai>=2.33.0",
