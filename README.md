@@ -178,3 +178,6 @@ your `.env` and writes mp3s to this folder's `output/`.
 
 Briefcast is licensed under the GNU Affero General Public License v3.0 only
 (AGPL-3.0-only). See [LICENSE](LICENSE).
+
+**Trademarks:** the AGPL license covers the code, not the Briefcast name,
+logo, or cover art. Those are not licensed under AGPL-3.0.
