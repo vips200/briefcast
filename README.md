@@ -1,8 +1,8 @@
 # Briefcast
 
-Turn text, web pages, or an AI agent's run log into a short two-host
-podcast-style mp3 that cites its sources. Built on Gemini (script + multi-speaker
-TTS) and ffmpeg.
+Turn text, web pages, or an AI agent's run log into a short podcast-style
+mp3 that cites its sources: two hosts talking (the default) or one narrator.
+Built on Gemini (script + TTS) and ffmpeg.
 
 ```bash
 brew install uv ffmpeg
@@ -13,6 +13,57 @@ uv run briefcast audio samples/heat_pumps.txt --minutes 3
 
 See [CLAUDE.md](CLAUDE.md) for the full guide (CLI, web API, configuration).
 To host the API on Google Cloud Run, follow [DEPLOY.md](DEPLOY.md).
+
+## One voice or two
+
+Episodes have two hosts talking by default. For a single narrator who just
+explains it plainly, with no back-and-forth:
+
+- CLI: add `--voices 1`
+- API: send `"voices": 1` in `POST /v1/briefings`
+- MCP: ask in your own words, e.g. "recap this session as a podcast, one voice"
+- To make one voice your default, set `DEFAULT_VOICES=1` in `.env` (or
+  `BRIEFCAST_VOICES=1` for the `briefcast-mcp` client).
+
+## What needs you
+
+An agent recap (`--mode agent_recap`, or `recap_agent_run` over MCP) goes
+through what the agent did, what worked and what broke, and always ends on
+one short line you can act on from your phone, such as "One thing needs you:
+the login test failed." or "Nothing needs you right now." That line is also
+returned as `needs_you` and shown first in the episode's show notes.
+
+## Self-hosting with your own Gemini key
+
+You don't need briefcast.dev: everything runs on your own machine or server,
+with your own `GEMINI_API_KEY` (free tier: about 20 requests a day per model).
+
+**Episodes saved locally.** Just use the CLI, or the MCP server below without
+`REMOTE_API_URL`. mp3s (and their scripts) go to `output/`.
+
+**Your own private podcast feed.** Run the API yourself in self-hosted mode,
+which turns off what only the hosted service needs (sign-up, waitlist,
+billing, the free-episode limits, and briefcast.dev's own pages). In `.env`:
+
+```bash
+SELF_HOSTED=true
+GEMINI_API_KEY=...                  # yours
+BRIEFCAST_API_KEYS=...              # make one: python3 -c "import secrets; print(secrets.token_urlsafe(32))"
+CONTACT_EMAIL=you@example.com       # sent to websites you fetch, and your feed's owner
+PUBLIC_BASE_URL=https://your.server # the address your phone's podcast app will use
+```
+
+```bash
+uv run briefcast serve --host 0.0.0.0 --port 8000
+```
+
+Put it behind HTTPS if it's reachable from the internet (Apple Podcasts'
+one-tap setup needs an https feed). Then follow "Add your feed to your
+podcast app" below with your own server's address, and point your agents at
+it with `REMOTE_API_URL` / `REMOTE_API_KEY` (this repo's MCP server) or
+`BRIEFCAST_API_URL` / `BRIEFCAST_API_KEY` (the `briefcast-mcp` client).
+The Docker image ([Dockerfile](Dockerfile)) works too: pass the same
+settings as environment variables.
 
 ## Add your feed to your podcast app
 
@@ -58,7 +109,8 @@ curl -X PATCH -H "Authorization: Bearer $KEY" -H "Content-Type: application/json
 ```
 
 Each episode's show notes include its summary, 3-5 key points, and links to
-the web pages it was made from.
+the web pages it was made from. Agent recaps start with their "what needs
+you" line.
 
 
 ## MCP server
@@ -73,8 +125,9 @@ has two tools:
 - `create_briefing`: any text or URLs to an mp3 (`two_host` or `agent_recap` mode, 1-15 minutes)
 - `recap_agent_run`: "turn what you just did into an audio recap"
 
-Both return the title, a 2-3 sentence summary, the duration, and the absolute
-path of the mp3 (saved in `output/`).
+Both take an optional `voices` (1 = one narrator, 2 = two hosts) and return
+the title, a 2-3 sentence summary, the "what needs you" line (recaps), the
+duration, and the absolute path of the mp3 (saved in `output/`).
 
 From Claude Code, briefings are named after the project you're working in
 (its GitHub repo name, or else its folder name): the hosts say it in the first

@@ -50,6 +50,10 @@ class BriefingResult(BaseModel):
     summary: str | None = Field(default=None, description="What the episode covers.")
     duration_seconds: float | None = Field(default=None, description="Length of the audio.")
     project: str | None = Field(default=None, description="The project it's named after.")
+    needs_you: str | None = Field(
+        default=None,
+        description="Agent recaps: the closing 'what needs you' line. Show it to the user.",
+    )
     feed_url: str | None = Field(
         default=None, description="The user's private feed. A secret: show it only to them."
     )
@@ -116,6 +120,18 @@ def _json(response: httpx.Response) -> dict:
     return response.json()
 
 
+def _voices(explicit: int | None) -> int | None:
+    """The tool's voices argument, else BRIEFCAST_VOICES (1 or 2), else the API's default."""
+    if explicit:
+        return explicit
+    setting = os.environ.get("BRIEFCAST_VOICES", "").strip()
+    if setting in ("1", "2"):
+        return int(setting)
+    if setting:
+        raise ToolError("BRIEFCAST_VOICES must be 1 (one narrator) or 2 (two hosts).")
+    return None  # let the API choose (two hosts)
+
+
 def _summary(script: dict) -> str | None:
     if script.get("summary", "").strip():
         return script["summary"].strip()
@@ -128,12 +144,15 @@ async def _run(
     minutes: int,
     focus: str | None,
     project: str | None,
+    voices: int | None,
     ctx: Context,
 ) -> BriefingResult:
     key = _api_key()
     project = detect_project(project)
     url = os.environ.get("BRIEFCAST_API_URL", DEFAULT_API_URL).rstrip("/")
     body = {"inputs": inputs, "mode": mode, "minutes": minutes, "focus": focus, "project": project}
+    if voices := _voices(voices):
+        body["voices"] = voices  # left out otherwise, so older servers see the same request
     headers = {"Authorization": f"Bearer {key}"}
     async with httpx.AsyncClient(
         base_url=url, headers=headers, timeout=60, transport=_transport
@@ -172,6 +191,7 @@ async def _run(
         summary=_summary(job["script"]),
         duration_seconds=job["duration_seconds"],
         project=project,
+        needs_you=(job["script"].get("needs_you") or None),
         feed_url=feed["feed_url"],
         setup_url=feed["setup_url"],
     )
@@ -187,13 +207,21 @@ Project = Annotated[
     str | None,
     Field(description="Optional project name. Leave it out to use the current git repo or folder."),
 ]
+Voices = Annotated[
+    Literal[1, 2] | None,
+    Field(
+        description="1 = one voice: a single narrator, no back-and-forth. 2 = two hosts. "
+        "Use 1 when the user asks for 'one voice', 'a narrator' or 'no back-and-forth', 2 "
+        "when they ask for two hosts. Leave it out otherwise (BRIEFCAST_VOICES, else 2)."
+    ),
+]
 
 
 @mcp.tool(
     title="Create an audio briefing",
     description=(
         "Turn text and/or web pages into a short podcast episode where two hosts discuss "
-        "the material and cite their sources. Use this when the user asks for an audio "
+        "the material (or one narrator explains it, with voices=1) and cite their sources. Use this when the user asks for an audio "
         "briefing or podcast about articles, notes, or URLs. Pass the content itself as "
         "text (this tool can't read local files) or http(s) URLs. mode='two_host' is a "
         "general briefing; mode='agent_recap' explains an AI agent's run log (for that, "
@@ -219,10 +247,11 @@ async def create_briefing(
     ] = 3,
     focus: Focus = None,
     project: Project = None,
+    voices: Voices = None,
 ) -> BriefingResult:
     if not any(i.strip() for i in inputs):
         raise ToolError("All inputs are empty. Pass some text or an http(s) URL.")
-    return await _run(inputs, mode, minutes, focus, project, ctx)
+    return await _run(inputs, mode, minutes, focus, project, voices, ctx)
 
 
 @mcp.tool(
@@ -230,7 +259,8 @@ async def create_briefing(
     description=(
         "Turn what an AI agent just did into a ~3-minute podcast episode: one host walks "
         "through the goal, the steps, what worked and what failed, a skeptical co-host "
-        "reviews it, and it ends on what needs a human's attention. Use this when the user "
+        "reviews it (or, with voices=1, one narrator explains it plainly), and it ends on "
+        "a short 'what needs you' line, also returned as needs_you. Use this when the user "
         "says something like 'recap this session as a podcast'. Pass the run log or a "
         "detailed written account of your work as log_text. Leave out secrets such as API "
         "keys and passwords. Uses one of the user's episodes. If status is 'still_working', "
@@ -244,10 +274,11 @@ async def recap_agent_run(
     ctx: Context,
     focus: Focus = None,
     project: Project = None,
+    voices: Voices = None,
 ) -> BriefingResult:
     if not log_text.strip():
         raise ToolError("log_text is empty. Pass the run log or an account of what was done.")
-    return await _run([log_text], "agent_recap", 3, focus, project, ctx)
+    return await _run([log_text], "agent_recap", 3, focus, project, voices, ctx)
 
 
 def main() -> None:

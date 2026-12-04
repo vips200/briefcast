@@ -70,7 +70,7 @@ mcp = MCPServer(
     name="briefcast",
     instructions=(
         "Briefcast turns text, web pages, or an AI agent's run log into a short "
-        "two-host podcast-style mp3 that cites its sources. A run takes about "
+        "podcast-style mp3 (two hosts, or one narrator) that cites its sources. A run takes about "
         "1-2 minutes and uses the user's Gemini quota (about 20 runs a day on the "
         "free tier), so only call it when the user asks for audio."
     ),
@@ -86,6 +86,12 @@ class BriefingResult(BaseModel):
     project: str | None = Field(
         default=None, description="The project the briefing is named after, if any."
     )
+    needs_you: str = Field(
+        default="",
+        description="Agent recaps: the closing 'what needs you' line, e.g. 'One thing needs "
+        "you: the login test failed.' or 'Nothing needs you right now.' Show it to the user.",
+    )
+    voices: int = Field(default=2, description="2 = two hosts, 1 = a single narrator.")
     feed_url: str | None = Field(
         default=None,
         description="The user's private podcast feed URL, where this episode also appears. "
@@ -148,7 +154,13 @@ def _output_path(mode: str):
 
 
 def _generate(
-    inputs: list[str], mode: str, minutes: int, focus: str | None, project: str | None, report
+    inputs: list[str],
+    mode: str,
+    minutes: int,
+    focus: str | None,
+    project: str | None,
+    voices: int,
+    report,
 ) -> dict:
     """Sources -> script -> mp3, calling report(message, progress, total) along the way.
 
@@ -162,7 +174,9 @@ def _generate(
     report(f"Writing the script from {len(sources)} source(s)...", 1, None)
     # Collect the token usage of both Gemini steps (logged as one total below).
     with track_usage() as usage:
-        script = write_script(sources, minutes=minutes, mode=mode, focus=focus, project=project)
+        script = write_script(
+            sources, minutes=minutes, mode=mode, focus=focus, project=project, voices=voices
+        )
 
         mp3_path = _output_path(mode)
         total = {}  # filled in once we know how many audio chunks there are
@@ -189,6 +203,8 @@ def _generate(
         duration_seconds=audio["duration_seconds"],
         mp3_path=str(mp3_path),
         project=project,
+        needs_you=script.get("needs_you", ""),
+        voices=voices,
     ).model_dump()
 
 
@@ -215,7 +231,13 @@ def _api_json(response: httpx.Response) -> dict:
 
 
 def _generate_remote(
-    inputs: list[str], mode: str, minutes: int, focus: str | None, project: str | None, report
+    inputs: list[str],
+    mode: str,
+    minutes: int,
+    focus: str | None,
+    project: str | None,
+    voices: int,
+    report,
 ) -> dict:
     """Same result as _generate, but the hosted API makes the briefing."""
     report("Sending the briefing to the Briefcast API...", 0, None)
@@ -232,6 +254,7 @@ def _generate_remote(
             "minutes": minutes,
             "focus": focus,
             "project": project,
+            "voices": voices,
         }
         created = api.post("/v1/briefings", json=body)
         if created.status_code == 402:
@@ -268,6 +291,8 @@ def _generate_remote(
         mp3_path=str(mp3_path),
         feed_url=feed,
         project=project,
+        needs_you=job["script"].get("needs_you", ""),
+        voices=voices,
     ).model_dump()
 
 
@@ -336,7 +361,13 @@ def _friendly_error(e: BaseException) -> str:
 
 
 async def _run(
-    inputs: list[str], mode: str, minutes: int, focus: str | None, project: str | None, ctx: Context
+    inputs: list[str],
+    mode: str,
+    minutes: int,
+    focus: str | None,
+    project: str | None,
+    voices: int | None,
+    ctx: Context,
 ) -> dict:
     """Run the pipeline in a thread, forwarding progress to the MCP client."""
     loop = asyncio.get_running_loop()
@@ -369,6 +400,7 @@ async def _run(
             minutes,
             focus,
             detect_project(project),
+            voices or settings.default_voices,
             report,
         )
     except Exception as e:  # noqa: BLE001 - every failure becomes a friendly tool error
@@ -394,13 +426,23 @@ Project = Annotated[
         "Leave it out to use the current Claude Code project (its git repo or folder name)."
     ),
 ]
+Voices = Annotated[
+    Literal[1, 2] | None,
+    Field(
+        description="1 = one voice: a single narrator, no back-and-forth. 2 = two hosts "
+        "talking. Use 1 when the user asks for 'one voice', 'a narrator' or 'no "
+        "back-and-forth', 2 when they ask for two hosts. Leave it out otherwise (the "
+        "user's DEFAULT_VOICES setting, normally 2)."
+    ),
+]
 
 
 @mcp.tool(
     title="Create an audio briefing",
     description=(
         "Turn text and/or web pages into a short podcast-style mp3 where two hosts "
-        "discuss the material and cite their sources. Use this when the user asks for "
+        "discuss the material (or one narrator explains it, with voices=1) and cite "
+        "their sources. Use this when the user asks for "
         "an audio briefing, podcast, or something to listen to about articles, notes, "
         "or URLs. Pass the content itself as text (this tool cannot read local files; "
         "read the file yourself and pass its text) or http(s) URLs to fetch. "
@@ -428,10 +470,11 @@ async def create_briefing(
     minutes: Minutes = 3,
     focus: Focus = None,
     project: Project = None,
+    voices: Voices = None,
 ) -> BriefingResult:
     if not any(i.strip() for i in inputs):
         raise ToolError("All inputs are empty. Pass some text or an http(s) URL.")
-    return await _run(inputs, mode, minutes, focus, project, ctx)
+    return await _run(inputs, mode, minutes, focus, project, voices, ctx)
 
 
 @mcp.tool(
@@ -439,7 +482,8 @@ async def create_briefing(
     description=(
         "Turn what an AI agent just did into a ~3-minute audio recap: one host walks "
         "through the goal, the steps, what worked and what failed, while a skeptical "
-        "co-host reviews it, ending on what needs a human's attention. Use this when "
+        "co-host reviews it (or, with voices=1, a single narrator explains it plainly). "
+        "It ends on a short 'what needs you' line, also returned as needs_you. Use this when "
         "the user says something like 'turn what you just did into an audio recap' "
         "or 'give me a podcast of this session'. Pass the run log or a detailed "
         "written account of your work (commands, results, errors, decisions) as "
@@ -456,10 +500,11 @@ async def recap_agent_run(
     ctx: Context,
     focus: Focus = None,
     project: Project = None,
+    voices: Voices = None,
 ) -> BriefingResult:
     if not log_text.strip():
         raise ToolError("log_text is empty. Pass the run log or an account of what was done.")
-    return await _run([log_text], "agent_recap", 3, focus, project, ctx)
+    return await _run([log_text], "agent_recap", 3, focus, project, voices, ctx)
 
 
 def main() -> None:

@@ -27,6 +27,10 @@ Endpoints:
     GET  /billing/success       where Stripe sends people after paying
     GET  /health                no auth, for checking the server is up
 
+With SELF_HOSTED=true, the routes marked hosted-only below (sign-up,
+waitlist, billing, Stripe, and briefcast.dev's landing, sample and legal
+pages) answer 404, and / is a short plain page instead (see hosted_only).
+
 /v1 and /files need "Authorization: Bearer <key>", where <key> is one of
 BRIEFCAST_API_KEYS in .env or a key from POST /signup. Podcast apps can't send that header, so the
 /feed routes are protected by the secret token in their URL instead (see feed.py).
@@ -49,7 +53,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field, HttpUrl, field_validator
 
 from briefcast import __version__, billing, db, feed, jobs, signup
-from briefcast.config import settings
+from briefcast.config import DEFAULT_CONTACT_EMAIL, settings
 from briefcast.script import clean_project
 
 # Show our own INFO messages (job started/done/failed) in the server output.
@@ -90,12 +94,43 @@ async def lifespan(app: FastAPI):
     # Runs once at startup: set up the database, clean up after a restart,
     # and start the background worker.
     jobs.start()
-    # "test", "live" or "off", from the key's prefix. Never the key itself.
-    _log.info("Stripe mode: %s", billing.stripe_mode())
+    if settings.self_hosted:
+        _check_self_hosted_setup()
+    else:
+        # "test", "live" or "off", from the key's prefix. Never the key itself.
+        _log.info("Stripe mode: %s", billing.stripe_mode())
     yield
 
 
+def _check_self_hosted_setup() -> None:
+    """Warn about settings a self-hosted server needs. Names only, never values."""
+    _log.info("Mode: self-hosted (sign-up, waitlist, billing and episode limits are off)")
+    if not settings.gemini_api_key:
+        _log.warning("GEMINI_API_KEY is empty: every briefing will fail until you set it.")
+    if not settings.api_keys:
+        _log.warning("BRIEFCAST_API_KEYS is empty: no one can call the API until you set it.")
+    if settings.contact_email == DEFAULT_CONTACT_EMAIL:
+        _log.warning(
+            "CONTACT_EMAIL is still briefcast.dev's address. Set it to yours: it's sent "
+            "to the websites you fetch and listed as your podcast feed's owner."
+        )
+
+
 app = FastAPI(title="Briefcast", version=__version__, lifespan=lifespan)
+
+
+def hosted_only() -> None:
+    """For routes only the hosted briefcast.dev service has: 404 when self-hosted.
+
+    Add it as dependencies=[HostedOnly]. A self-hosted server has no
+    sign-up, waitlist or billing, and briefcast.dev's legal pages and sample
+    episodes describe someone else's service.
+    """
+    if settings.self_hosted:
+        raise HTTPException(status_code=404, detail="Not Found")
+
+
+HostedOnly = Depends(hosted_only)
 
 
 # --- Auth --------------------------------------------------------------------
@@ -213,6 +248,8 @@ class BriefingRequest(BaseModel):
     # The project the briefing is about (the MCP server sends it for Claude
     # Code briefings). Named in the first sentence, title and show notes.
     project: str | None = Field(default=None, max_length=200)
+    # 2 = two hosts talking, 1 = a single narrator. Left out = DEFAULT_VOICES.
+    voices: Literal[1, 2] | None = None
 
     @field_validator("project")
     @classmethod
@@ -254,6 +291,8 @@ def create_briefing(
     check_rate_limit(owner)
 
     request = body.model_dump(mode="json")  # mode="json" turns HttpUrl into a plain string
+    # Store the voice count the job will really use, so GET shows it.
+    request["voices"] = request["voices"] or settings.default_voices
     job, created = db.create_job(owner, request, idempotency_key)
     if not created:
         response.status_code = 200  # nothing new was created
@@ -407,8 +446,27 @@ LANDING_CSP = (
 )
 
 
+# What / shows on a self-hosted server: no sign-up form, no briefcast.dev
+# links, no feed links (those are secret).
+SELF_HOSTED_PAGE = """<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Briefcast (self-hosted)</title>
+<style>:root { color-scheme: light dark; }
+body { font: 17px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+       max-width: 520px; margin: 0 auto; padding: 48px 16px; }</style></head>
+<body><h1>Briefcast</h1>
+<p>This is a self-hosted Briefcast server. It turns text, web pages and agent
+logs into short audio briefings, using its owner's own Gemini API key.</p>
+<p>API documentation: <a href="/docs">/docs</a></p></body></html>
+"""
+
+
 @app.api_route("/", methods=["GET", "HEAD"], response_class=HTMLResponse)
 def landing_page() -> HTMLResponse:
+    if settings.self_hosted:
+        return _public_page(SELF_HOSTED_PAGE)
     return _public_page(LANDING_PAGE)
 
 
@@ -419,17 +477,26 @@ def _public_page(page: str) -> HTMLResponse:
     )
 
 
-@app.api_route("/privacy", methods=["GET", "HEAD"], response_class=HTMLResponse)
+@app.api_route(
+    "/privacy", methods=["GET", "HEAD"], response_class=HTMLResponse, dependencies=[HostedOnly]
+)
 def privacy_page() -> HTMLResponse:
     return _public_page(PRIVACY_PAGE)
 
 
-@app.api_route("/terms", methods=["GET", "HEAD"], response_class=HTMLResponse)
+@app.api_route(
+    "/terms", methods=["GET", "HEAD"], response_class=HTMLResponse, dependencies=[HostedOnly]
+)
 def terms_page() -> HTMLResponse:
     return _public_page(TERMS_PAGE)
 
 
-@app.api_route("/static/sample.mp3", methods=["GET", "HEAD"], response_class=FileResponse)
+@app.api_route(
+    "/static/sample.mp3",
+    methods=["GET", "HEAD"],
+    response_class=FileResponse,
+    dependencies=[HostedOnly],
+)
 def get_sample() -> FileResponse:
     # FileResponse handles Range requests, which the browser's audio player
     # uses to start playing before the whole file has arrived.
@@ -437,14 +504,24 @@ def get_sample() -> FileResponse:
                         headers={"Cache-Control": "public, max-age=86400"})  # fmt: skip
 
 
-@app.api_route("/static/demo.mp4", methods=["GET", "HEAD"], response_class=FileResponse)
+@app.api_route(
+    "/static/demo.mp4",
+    methods=["GET", "HEAD"],
+    response_class=FileResponse,
+    dependencies=[HostedOnly],
+)
 def get_demo_video() -> FileResponse:
     # Range requests again: phones refuse to play video without them.
     return FileResponse(DEMO_VIDEO, media_type="video/mp4",
                         headers={"Cache-Control": "public, max-age=86400"})  # fmt: skip
 
 
-@app.api_route("/static/demo-poster.jpg", methods=["GET", "HEAD"], response_class=FileResponse)
+@app.api_route(
+    "/static/demo-poster.jpg",
+    methods=["GET", "HEAD"],
+    response_class=FileResponse,
+    dependencies=[HostedOnly],
+)
 def get_demo_poster() -> FileResponse:
     return FileResponse(DEMO_POSTER, media_type="image/jpeg",
                         headers={"Cache-Control": "public, max-age=86400"})  # fmt: skip
@@ -473,7 +550,7 @@ def _waitlist_reply(request: Request, status: int, message: str) -> Response:
     return HTMLResponse(THANKS_PAGE.format(heading=heading, message=message), status_code=status)
 
 
-@app.post("/waitlist")
+@app.post("/waitlist", dependencies=[HostedOnly])
 async def join_waitlist(request: Request) -> Response:
     """Save an email from the landing page's form (sent as a normal form post).
 
@@ -533,7 +610,7 @@ def _signup_refused(request: Request, status: int, message: str) -> Response:
     return HTMLResponse(page, status_code=status)
 
 
-@app.post("/signup")
+@app.post("/signup", dependencies=[HostedOnly])
 async def sign_up(request: Request) -> Response:
     """Hand out a new API key for an email address (a normal form post)."""
     body = await request.body()
@@ -648,13 +725,13 @@ def delete_user(body: DeleteUserRequest, owner: Owner) -> dict:
     return result
 
 
-@app.post("/v1/billing/checkout")
+@app.post("/v1/billing/checkout", dependencies=[HostedOnly])
 def create_checkout(owner: Owner) -> dict:
     """A Stripe page where you subscribe to Briefcast Monthly. Open it in a browser."""
     return {"checkout_url": _stripe_call(billing.checkout_url, owner)}
 
 
-@app.post("/v1/billing/portal")
+@app.post("/v1/billing/portal", dependencies=[HostedOnly])
 def create_portal(owner: Owner) -> dict:
     """Stripe's page to cancel your subscription or change your card."""
     url = _stripe_call(billing.portal_url, owner)
@@ -663,7 +740,7 @@ def create_portal(owner: Owner) -> dict:
     return {"portal_url": url}
 
 
-@app.post("/stripe/webhook")
+@app.post("/stripe/webhook", dependencies=[HostedOnly])
 async def stripe_webhook(request: Request) -> dict:
     """Stripe calls this when a subscription starts, changes, or a payment fails.
 
@@ -686,7 +763,7 @@ async def stripe_webhook(request: Request) -> dict:
     return {"received": True}
 
 
-@app.get("/billing/success", response_class=HTMLResponse)
+@app.get("/billing/success", response_class=HTMLResponse, dependencies=[HostedOnly])
 def billing_success() -> HTMLResponse:
     return HTMLResponse(
         THANKS_PAGE.format(
@@ -697,7 +774,7 @@ def billing_success() -> HTMLResponse:
     )
 
 
-@app.get("/billing/cancelled", response_class=HTMLResponse)
+@app.get("/billing/cancelled", response_class=HTMLResponse, dependencies=[HostedOnly])
 def billing_cancelled() -> HTMLResponse:
     return HTMLResponse(
         THANKS_PAGE.format(

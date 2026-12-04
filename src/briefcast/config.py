@@ -7,11 +7,23 @@ override .env.
 
 from pathlib import Path
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# The hosted service's address. Self-hosters should set CONTACT_EMAIL to
+# their own (a self-hosted server warns at startup if they haven't).
+DEFAULT_CONTACT_EMAIL = "hello@briefcast.dev"
 
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    # Self-hosted mode: you run Briefcast for yourself, with your own
+    # GEMINI_API_KEY, and your keys in BRIEFCAST_API_KEYS. It turns off what
+    # only the hosted briefcast.dev service needs: sign-up, the waitlist,
+    # billing, the free-episode limits, and briefcast.dev's landing, sample
+    # and legal pages. False (the default) is the hosted service, unchanged.
+    self_hosted: bool = False
 
     # Required for any Gemini call. Empty by default so the app can still
     # start (e.g. for /health) before you've added a key.
@@ -36,6 +48,12 @@ class Settings(BaseSettings):
     # skeptical Host B, and the two sound clearly different.
     host_a_voice: str = "Puck"
     host_b_voice: str = "Kore"
+    # The single voice for one-voice episodes. Charon is listed as
+    # "Informative", which suits a plain status update.
+    narrator_voice: str = "Charon"
+    # How many voices an episode uses when the request doesn't say: 2 (two
+    # hosts talking) or 1 (one narrator). Each request can still choose.
+    default_voices: int = Field(default=2, ge=1, le=2)
 
     # Hard cap on one whole run (load sources + script + audio), in seconds.
     # A normal 3-minute briefing takes about 1.5 minutes end to end.
@@ -59,7 +77,7 @@ class Settings(BaseSettings):
     # Who runs this Briefcast. Sent in the User-Agent when fetching web pages
     # (Wikipedia's policy asks bots for a contact) and listed as the podcast
     # feed's itunes:owner.
-    contact_email: str = "hello@briefcast.dev"
+    contact_email: str = DEFAULT_CONTACT_EMAIL
 
     # Abuse limits for the API (the CLI and MCP server run locally and skip them).
     # Most characters one briefing may use: checked on the request's inputs,

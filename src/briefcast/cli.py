@@ -1,7 +1,7 @@
 """Command-line interface: `uv run briefcast <command>`.
 
 Commands:
-    serve [--reload]             start the API server at http://127.0.0.1:8000
+    serve [--reload] [--host H] [--port P]   start the API server (default 127.0.0.1:8000)
     mcp                          run the MCP server over stdio (for AI agents)
     script INPUT... [options]    write a script and print it
     audio INPUT... [options]     write a script, then render it to an mp3 in output/
@@ -35,6 +35,8 @@ def print_script(script: dict) -> None:
         print(f"{turn['speaker']}: {turn['text']}\n")
     words = sum(len(t["text"].split()) for t in script["turns"])
     print(f"({words} words, about {words / 150:.1f} min)\n")
+    if script.get("needs_you"):
+        print(f"What needs you: {script['needs_you']}\n")
     print("Citations:")
     for c in script["citations"]:
         print(f"  [Source {c['source_index']}] {c['claim']}")
@@ -87,7 +89,9 @@ def _script(args: argparse.Namespace, started: float) -> None:
     progress("Loading sources...", started)
     sources = load_or_exit(args.inputs)
     progress(f"Loaded {len(sources)} source(s). Writing script ({args.mode})...", started)
-    script = write_script(sources, minutes=args.minutes, mode=args.mode, focus=args.focus)
+    script = write_script(
+        sources, minutes=args.minutes, mode=args.mode, focus=args.focus, voices=args.voices
+    )
     progress("Script done.", started)
     if args.json:
         print(json.dumps(script, indent=2, ensure_ascii=False))
@@ -108,7 +112,9 @@ def _audio(args: argparse.Namespace, started: float) -> None:
     progress(f"Loaded {len(sources)} source(s). Writing script ({args.mode})...", started)
     # Collect the token usage of both Gemini steps, printed as a total below.
     with track_usage() as usage:
-        script = write_script(sources, minutes=args.minutes, mode=args.mode, focus=args.focus)
+        script = write_script(
+            sources, minutes=args.minutes, mode=args.mode, focus=args.focus, voices=args.voices
+        )
 
         mp3_path = settings.output_dir / f"{output_stem(args.inputs[0])}.mp3"
 
@@ -123,6 +129,8 @@ def _audio(args: argparse.Namespace, started: float) -> None:
     progress(f"Gemini usage: {usage_summary(usage)}", started)
     minutes, seconds = divmod(round(result["duration_seconds"]), 60)
     print(f"Title:    {script['title']}")
+    if script.get("needs_you"):
+        print(f"Needs you: {script['needs_you']}")
     print(f"Audio:    {result['path']}")
     print(f"Duration: {minutes}:{seconds:02d} ({result['duration_seconds']}s)")
     print(f"Script:   {json_path}")
@@ -133,7 +141,7 @@ def cmd_serve(args: argparse.Namespace) -> None:
 
     # No auto-reload by default: a reload restarts the server, which would
     # mark any running job as failed. Use --reload while editing code.
-    uvicorn.run("briefcast.main:app", host="127.0.0.1", port=8000, reload=args.reload)
+    uvicorn.run("briefcast.main:app", host=args.host, port=args.port, reload=args.reload)
 
 
 def cmd_mcp(args: argparse.Namespace) -> None:
@@ -155,6 +163,13 @@ def add_briefing_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--minutes", type=int, default=5, help="target length (default 5)")
     parser.add_argument("--mode", choices=MODES, default="two_host", help="default two_host")
     parser.add_argument("--focus", help="optional angle to emphasise")
+    parser.add_argument(
+        "--voices",
+        type=int,
+        choices=[1, 2],
+        default=settings.default_voices,
+        help="2 = two hosts talking, 1 = a single narrator (default from DEFAULT_VOICES, 2)",
+    )
 
 
 def main() -> None:
@@ -163,12 +178,17 @@ def main() -> None:
 
     p_serve = sub.add_parser("serve", help="start the API dev server")
     p_serve.add_argument("--reload", action="store_true", help="restart when code changes")
+    # 127.0.0.1 means only this computer can connect. A self-hosted server that
+    # your phone's podcast app should reach needs e.g. --host 0.0.0.0 (and
+    # PUBLIC_BASE_URL set to the address the phone uses).
+    p_serve.add_argument("--host", default="127.0.0.1", help="address to listen on")
+    p_serve.add_argument("--port", type=int, default=8000, help="port (default 8000)")
     p_serve.set_defaults(func=cmd_serve)
 
     p_mcp = sub.add_parser("mcp", help="run the MCP server over stdio (for AI agents)")
     p_mcp.set_defaults(func=cmd_mcp)
 
-    p_script = sub.add_parser("script", help="write a two-host script and print it")
+    p_script = sub.add_parser("script", help="write a script and print it")
     add_briefing_options(p_script)
     p_script.add_argument("--json", action="store_true", help="print raw JSON instead")
     p_script.set_defaults(func=cmd_script)

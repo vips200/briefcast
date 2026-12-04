@@ -77,6 +77,18 @@ def test_tts_request_tags_each_turn_and_uses_configured_voices(monkeypatch):
     ]
 
 
+def test_narrator_script_uses_one_voice(monkeypatch):
+    monkeypatch.setattr(settings, "narrator_voice", "Charon")
+    turns = [{"speaker": "Narrator", "text": "First."}, {"speaker": "Narrator", "text": "Next."}]
+
+    request = audio.build_tts_request(turns)
+
+    content = request["input"][0]["content"]
+    assert [c["text"] for c in content] == ["First.", "Next."]
+    assert all("annotations" not in c for c in content)  # no speaker tags
+    assert request["generation_config"]["speech_config"] == [{"voice": "Charon"}]
+
+
 # --- join_wavs ---------------------------------------------------------------
 
 

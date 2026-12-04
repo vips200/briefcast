@@ -42,10 +42,11 @@ def calls(monkeypatch, tmp_path):
     monkeypatch.setattr(settings, "public_base_url", "http://testserver")
     # These tests make many jobs; the free episode limit is tested in test_billing.py.
     monkeypatch.setattr(settings, "free_episodes", 0)
-    counts = {"script": 0, "audio": 0, "sources": None, "project": None}
+    counts = {"script": 0, "audio": 0, "sources": None, "project": None, "voices": None}
 
-    def fake_write_script(sources, minutes, mode, focus, project=None):
+    def fake_write_script(sources, minutes, mode, focus, project=None, voices=2):
         counts["script"] += 1
+        counts["voices"] = voices
         counts["sources"] = sources
         counts["project"] = project
         # Like the real one: the project goes into the title and first line.
@@ -193,6 +194,8 @@ def test_failed_job_reports_its_error(client, monkeypatch):
         {"inputs": ["x"], "mode": "monologue"},
         {"inputs": ["x"], "minutes": 0},
         {"inputs": ["x"], "webhook_url": "not a url"},
+        {"inputs": ["x"], "voices": 3},
+        {"inputs": ["x"], "voices": 0},
     ],
 )
 def test_bad_requests_are_rejected(client, calls, body):
@@ -454,3 +457,17 @@ def test_generate_collects_the_episodes_gemini_usage(calls, monkeypatch):
     assert result["usage"] == [
         {"model": "flash", "input_tokens": 2500, "output_tokens": 900, "thinking_tokens": 1200}
     ]
+
+
+def test_voices_default_to_two_and_can_be_one(client, calls, monkeypatch):
+    job = wait_for(client, client.post("/v1/briefings", json=BODY, headers=AUTH).json()["id"])
+    assert job["voices"] == 2 and calls["voices"] == 2
+
+    body = {**BODY, "voices": 1}
+    job = wait_for(client, client.post("/v1/briefings", json=body, headers=AUTH).json()["id"])
+    assert job["voices"] == 1 and calls["voices"] == 1
+
+    # A self-hosted server can make one voice its default.
+    monkeypatch.setattr(settings, "default_voices", 1)
+    job = wait_for(client, client.post("/v1/briefings", json=BODY, headers=AUTH).json()["id"])
+    assert job["voices"] == 1 and calls["voices"] == 1

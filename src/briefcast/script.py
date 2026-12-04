@@ -1,14 +1,17 @@
-"""Stage 1: turn source texts into a two-host podcast script with Gemini.
+"""Stage 1: turn source texts into a podcast script with Gemini.
 
 Modes: "two_host" (a general briefing) and "agent_recap" (explains an AI
-agent's run log: what it did, what worked, what failed, what needs a human).
+agent's run log: what it did, what worked, what failed, what needs you).
+Voices: 2 (two hosts talking, the default) or 1 (a single narrator).
 
 The main entry point is write_script(). It returns a plain dict like:
 
     {
         "title": "...",
         "summary": "2-3 sentences on what the episode covers",
-        "turns": [{"speaker": "Host A", "text": "..."}, ...],
+        "key_points": ["...", ...],
+        "needs_you": "One thing needs you: ...",   # agent_recap only, else ""
+        "turns": [{"speaker": "Host A", "text": "..."}, ...],  # or "Narrator"
         "citations": [{"claim": "...", "source_index": 1}, ...],
     }
 
@@ -41,10 +44,22 @@ MAX_PROJECT_CHARS = 60
 # returns exactly this shape (structured output), and we use them to validate
 # the reply, since the API doesn't enforce every schema rule itself.
 
+# How many voices read an episode: 2 = two hosts talking (the default),
+# 1 = a single narrator, no back-and-forth.
+VOICES = (1, 2)
+NARRATOR = "Narrator"
+
 
 class Turn(BaseModel):
     speaker: Literal["Host A", "Host B"]
     text: str = Field(description="What this host says, written to be spoken aloud.")
+
+
+class NarratorTurn(BaseModel):
+    # A one-value Literal becomes "const" in JSON Schema; we also give an
+    # "enum", which Gemini's structured output is documented to support.
+    speaker: Literal["Narrator"] = Field(json_schema_extra={"enum": ["Narrator"]})
+    text: str = Field(description="One short paragraph the narrator reads, written for the ear.")
 
 
 class Citation(BaseModel):
@@ -56,7 +71,9 @@ class Script(BaseModel):
     # Listing summary as required puts it in the schema Gemini must follow,
     # while the default still lets older saved scripts (without one) load.
     model_config = ConfigDict(
-        json_schema_extra={"required": ["title", "summary", "key_points", "turns", "citations"]}
+        json_schema_extra={
+            "required": ["title", "summary", "key_points", "needs_you", "turns", "citations"]
+        }
     )
 
     title: str = Field(description="A short, catchy episode title.")
@@ -72,14 +89,29 @@ class Script(BaseModel):
         description="3-5 short plain-text takeaways from the episode, each one sentence, "
         "using only facts from the sources.",
     )
+    # The closing "what needs you" line of an agent recap, word for word, so
+    # it can also go at the top of the show notes (what you see on a phone).
+    needs_you: str = Field(
+        default="",
+        description='Agent recaps only: the closing "what needs you" sentence, exactly as '
+        "spoken. Empty string for other episodes.",
+    )
     turns: list[Turn]
     citations: list[Citation]
 
 
+class NarratorScript(Script):
+    """Same shape, but every turn is read by the single narrator."""
+
+    turns: list[NarratorTurn]
+
+
 # --- Prompt ------------------------------------------------------------------
 
-# The system instruction is built from a part that depends on the mode (who
-# the hosts are and what the episode is about) plus rules shared by all modes.
+# The system instruction is put together from parts (see system_instruction):
+# an intro for the mode and voice count (who is speaking, what the episode is
+# about), the speaking style for one or two voices, the accuracy and
+# write-for-the-ear rules every episode shares, and how the episode ends.
 
 TWO_HOST_INTRO = """\
 You write scripts for a short two-host audio briefing.
@@ -89,6 +121,13 @@ The hosts:
   reaches for analogies, and gets excited about implications.
 - Host B: dry, skeptical, detail-oriented. Checks claims, points out caveats and
   what the sources don't say, and isn't afraid to disagree.
+"""
+
+NARRATOR_INTRO = """\
+You write scripts for a short audio briefing read by one narrator.
+
+The narrator is clear, calm and plain-spoken. They explain the material in a
+sensible order, point out caveats and what the sources don't say, and never pad.
 """
 
 AGENT_RECAP_INTRO = """\
@@ -102,15 +141,28 @@ The hosts:
   did, in order, in plain language.
 - Host B: the reviewer. Skeptical and practical. Asks "did that actually
   work?", flags risks, and keeps track of what still needs a human.
+"""
 
+NARRATOR_RECAP_INTRO = """\
+You write scripts for a short audio recap of an AI agent's work session, read
+by one narrator. The sources are the agent's run log (and possibly related
+notes). The listener is the person who asked the agent to do the work. They
+haven't read the log and want to know, quickly, how it went and what to do next.
+
+The narrator plainly explains what the session did and what needs to be done
+next, like a colleague giving an honest status update: no hype, and failures
+said as clearly as successes.
+"""
+
+RECAP_COVERAGE = """\
 Cover, in roughly this order:
 1. The goal: what the agent was asked to do.
 2. What it did, step by step, at a high level.
 3. What worked, with evidence from the log (tests passing, files created).
 4. What failed or was skipped, and why, if the log says.
 5. What needs the listener's attention: decisions, approvals, credentials,
-   risky changes, anything left unfinished. Make this the last topic before
-   the sign-off, clear enough that someone could act on it after one listen.
+   risky changes, failures only a person can fix, anything left unfinished.
+   Make this the last topic before the sign-off.
 
 Translate, don't recite:
 - Never read code, shell commands, stack traces, file paths, hashes, or raw
@@ -121,7 +173,7 @@ Translate, don't recite:
 - Round numbers sensibly ("about two minutes", "twelve of fourteen tests").
 """
 
-SHARED_RULES = """\
+TWO_VOICE_STYLE = """\
 Make it a real conversation, not two people agreeing:
 - The hosts sometimes disagree, push back, or interrupt each other. Show an
   interruption by ending a turn mid-thought with "--" and having the other host
@@ -129,17 +181,31 @@ Make it a real conversation, not two people agreeing:
 - Vary turn length: some quick one-liners, some longer explanations.
 - Refer to sources out loud, naturally, by their number or by what they are,
   e.g. "according to the second link...", "the first source says...".
+"""
 
+ONE_VOICE_STYLE = """\
+One voice only:
+- A single narrator speaks the whole episode. Every turn's speaker is
+  "Narrator". No co-host, no back-and-forth, no interruptions, no questions
+  to another person.
+- Each turn is one short paragraph (two to five sentences) about one idea.
+- Refer to sources out loud, naturally, by their number or by what they are,
+  e.g. "according to the second link...", "the first source says...".
+"""
+
+ACCURACY_RULES = """\
 Accuracy rules (most important):
 - Use ONLY facts found in the provided sources. Never invent facts, numbers,
   names, dates, or quotes. Opinions and reactions are fine; new facts are not.
-- If the sources don't cover something, the hosts can say so.
+- If the sources don't cover something, say so.
 - For every factual claim, add an entry to "citations" with the number of the
   source that supports it.
 
 Write for the ear: plain spoken language, no markdown, no bullet points,
 no stage directions, no sound effects.
+"""
 
+TWO_VOICE_SIGN_OFF = """\
 End every episode with a short, natural sign-off in the last two turns:
 - Second-to-last turn: one host gives a one-sentence takeaway.
 - Last turn: the other host says a brief goodbye, e.g. "That's your Briefcast."
@@ -147,15 +213,70 @@ End every episode with a short, natural sign-off in the last two turns:
 - The sign-off adds no new facts; it only sums up what was already said.
 """
 
-SYSTEM_INSTRUCTIONS = {
-    "two_host": TWO_HOST_INTRO + "\n" + SHARED_RULES,
-    "agent_recap": AGENT_RECAP_INTRO + "\n" + SHARED_RULES,
-}
-MODES = list(SYSTEM_INSTRUCTIONS)
+ONE_VOICE_SIGN_OFF = """\
+End every episode with a short sign-off in the last turn: a one-sentence
+takeaway, then a brief goodbye, e.g. "That's your Briefcast." Under 25 words.
+The sign-off adds no new facts; it only sums up what was already said.
+"""
+
+# The most important line of a recap: what the listener has to do. It should
+# work for someone hearing it once, on a phone, away from the computer.
+NEEDS_YOU = """\
+The "what needs you" line (the most important sentence of a recap):
+- One sentence the listener could act on from their phone after one listen.
+- If something needs the listener, start with "One thing needs you:" (or "Two
+  things need you:", "Three things need you:"; never more than three, so pick
+  the most important), then name each one in a few plain, specific words.
+  Examples: "One thing needs you: the login test failed." "Two things need
+  you: approve the database change, and add the payment key."
+- Name what needs doing, not every detail of how. Never vague: not "keep an
+  eye on things" or "review the changes" without saying which.
+- If nothing needs the listener, say exactly that: "Nothing needs you right now."
+- Copy that sentence, word for word, into the "needs_you" field.
+"""
+
+TWO_VOICE_RECAP_SIGN_OFF = """\
+End every episode with a short sign-off in the last two turns:
+- Second-to-last turn: Host B says the "what needs you" line. That is the
+  episode's one-sentence takeaway.
+- Last turn: Host A says a brief goodbye, e.g. "That's your Briefcast."
+- The two sign-off turns together stay under 40 words.
+- The sign-off adds no new facts; it only repeats what was already said.
+"""
+
+ONE_VOICE_RECAP_SIGN_OFF = """\
+End every episode with a short sign-off in the last turn: the "what needs you"
+line (the episode's one-sentence takeaway), then a brief goodbye, e.g.
+"That's your Briefcast." Under 40 words. The sign-off adds no new facts; it
+only repeats what was already said.
+"""
+
+MODES = ["two_host", "agent_recap"]
+
+
+def system_instruction(mode: str, voices: int = 2) -> str:
+    """The system instruction for a mode ("two_host"/"agent_recap") and voice count."""
+    one = voices == 1
+    if mode == "agent_recap":
+        intro = (NARRATOR_RECAP_INTRO if one else AGENT_RECAP_INTRO) + "\n" + RECAP_COVERAGE
+        ending = NEEDS_YOU + "\n" + (ONE_VOICE_RECAP_SIGN_OFF if one else TWO_VOICE_RECAP_SIGN_OFF)
+    else:
+        intro = NARRATOR_INTRO if one else TWO_HOST_INTRO
+        ending = ONE_VOICE_SIGN_OFF if one else TWO_VOICE_SIGN_OFF
+    style = ONE_VOICE_STYLE if one else TWO_VOICE_STYLE
+    return f"{intro}\n{style}\n{ACCURACY_RULES}\n{ending}"
+
+
+# The default (two-voice) instruction for each mode.
+SYSTEM_INSTRUCTIONS = {mode: system_instruction(mode) for mode in MODES}
 
 
 def _build_prompt(
-    sources: list[str], minutes: int, focus: str | None, project: str | None = None
+    sources: list[str],
+    minutes: int,
+    focus: str | None,
+    project: str | None = None,
+    voices: int = 2,
 ) -> str:
     target_words = minutes * WORDS_PER_MINUTE
     length = f"{minutes} minute(s) at {WORDS_PER_MINUTE} words per minute"
@@ -167,8 +288,9 @@ def _build_prompt(
     if focus:
         parts.append(f"Focus especially on: {focus}")
     if project:
+        speaker = "The narrator" if voices == 1 else "Host A"
         parts.append(
-            f'This episode is about the project "{project}". Host A says the project '
+            f'This episode is about the project "{project}". {speaker} says the project '
             f'name "{project}" in the very first sentence of the episode. Leave the '
             "project name out of the title: it is added to the title automatically."
         )
@@ -240,37 +362,61 @@ def apply_project(script: dict, project: str | None) -> dict:
 # --- Main function -----------------------------------------------------------
 
 
+def ensure_needs_you(script: dict) -> dict:
+    """Make sure an agent recap ends by saying what needs the listener.
+
+    Gemini is asked to say the "what needs you" line in the sign-off and to
+    copy it into script["needs_you"]. If the line is in the field but the
+    last two turns never say "needs you", we put it at the start of the last
+    turn, so the listener always hears it.
+    """
+    line = (script.get("needs_you") or "").strip()
+    script["needs_you"] = line
+    if not line or not script["turns"]:
+        return script
+    ending = " ".join(t["text"] for t in script["turns"][-2:]).lower()
+    if "needs you" not in ending and "need you" not in ending:
+        last = script["turns"][-1]
+        last["text"] = f"{line} {last['text']}"
+    return script
+
+
 def write_script(
     sources: list[str],
     minutes: int = 5,
     mode: str = "two_host",
     focus: str | None = None,
     project: str | None = None,
+    voices: int = 2,
 ) -> dict:
-    """Ask Gemini for a two-host script based only on `sources`.
+    """Ask Gemini for a script based only on `sources`.
 
-    mode is "two_host" or "agent_recap" (see SYSTEM_INSTRUCTIONS). project,
-    if given, is named in the first sentence and the title (apply_project).
+    mode is "two_host" or "agent_recap" (see system_instruction). voices is 2
+    (two hosts talking, the default) or 1 (a single narrator). project, if
+    given, is named in the first sentence and the title (apply_project).
     """
-    if mode not in SYSTEM_INSTRUCTIONS:
+    if mode not in MODES:
         raise ValueError(f"Unknown mode {mode!r}; choose one of {', '.join(MODES)}.")
+    if voices not in VOICES:
+        raise ValueError("voices must be 1 (one narrator) or 2 (two hosts).")
     if not sources or not any(s.strip() for s in sources):
         raise ValueError("Need at least one non-empty source.")
     if minutes < 1:
         raise ValueError("minutes must be at least 1.")
 
+    schema = NarratorScript if voices == 1 else Script
     client = get_client()
     interaction = with_fallback(
         [settings.script_model, settings.script_fallback_model],
         lambda model: client.interactions.create(
             model=model,
-            system_instruction=SYSTEM_INSTRUCTIONS[mode],
-            input=_build_prompt(sources, minutes, focus, project),
+            system_instruction=system_instruction(mode, voices),
+            input=_build_prompt(sources, minutes, focus, project, voices),
             # Structured output: Gemini must reply with JSON matching our schema.
             response_format={
                 "type": "text",
                 "mime_type": "application/json",
-                "schema": Script.model_json_schema(),
+                "schema": schema.model_json_schema(),
             },
             timeout=REQUEST_TIMEOUT,
         ),
@@ -278,10 +424,15 @@ def write_script(
 
     # Validate the reply against our models. This raises a clear error if
     # Gemini returned something malformed.
-    script = Script.model_validate_json(interaction.output_text)
+    script = schema.model_validate_json(interaction.output_text)
 
     # The schema can't express "source_index must be between 1 and N", so we
     # drop any citation that points at a source that doesn't exist.
     script.citations = [c for c in script.citations if 1 <= c.source_index <= len(sources)]
 
-    return apply_project(script.model_dump(), project)
+    result = script.model_dump()
+    if mode == "agent_recap":
+        ensure_needs_you(result)
+    else:
+        result["needs_you"] = ""  # only recaps have one
+    return apply_project(result, project)

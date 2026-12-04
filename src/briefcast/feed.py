@@ -195,6 +195,8 @@ def write_episode(
         "title": script["title"],
         "project": script.get("project"),  # set for Claude Code briefings, else None
         "summary": summary,
+        # The recap's "what needs you" line, shown first (empty for others).
+        "needs_you": script.get("needs_you", ""),
         # A key point that just repeats the summary adds nothing to the notes.
         "key_points": [p for p in key_points_of(script) if p != summary],
         "sources": list(links),
@@ -271,13 +273,16 @@ def mp3_path(job_id: str) -> Path:
 
 
 def show_notes_html(episode: dict) -> str:
-    """The episode's show notes as simple HTML: project, summary, key points, sources.
+    """Show notes as simple HTML: what needs you, project, summary, key points, sources.
 
     Episodes saved before show notes existed only have a summary; they get
     just that. Every piece of text is HTML-escaped, and links are only ever
     the http(s) URLs we fetched.
     """
     parts = []
+    if episode.get("needs_you"):
+        # First, so it's what a phone shows before "more".
+        parts.append(f"<p><strong>{html.escape(episode['needs_you'])}</strong></p>")
     if episode.get("project"):
         parts.append(f"<p><strong>Project:</strong> {html.escape(episode['project'])}</p>")
     parts.append(f"<p>{html.escape(episode['summary'])}</p>")

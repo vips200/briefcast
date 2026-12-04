@@ -54,8 +54,84 @@ def test_every_mode_asks_for_a_short_sign_off(mode):
     assert "sign-off in the last two turns" in instruction
     assert "one-sentence takeaway" in instruction
     assert "That's your Briefcast." in instruction
-    assert "under 25 words" in instruction
+    # A recap's sign-off holds the "what needs you" line, so it may be longer.
+    assert ("under 40 words" if mode == "agent_recap" else "under 25 words") in instruction
     assert "adds no new facts" in instruction
+
+
+@pytest.mark.parametrize("voices", [1, 2])
+def test_recaps_end_on_what_needs_you(voices):
+    instruction = script.system_instruction("agent_recap", voices)
+    assert '"One thing needs you:' in instruction
+    assert "One thing needs you: the login test failed." in instruction
+    assert "Nothing needs you right now." in instruction
+    assert "act on from their phone" in instruction
+    assert '"needs_you" field' in instruction
+    # General briefings don't get one.
+    assert "needs you" not in script.system_instruction("two_host", voices)
+
+
+@pytest.mark.parametrize("mode", ["two_host", "agent_recap"])
+def test_one_voice_has_a_single_narrator_and_no_back_and_forth(mode):
+    instruction = script.system_instruction(mode, voices=1)
+    assert "single narrator" in instruction
+    assert "no back-and-forth" in instruction
+    assert "Host A" not in instruction and "Host B" not in instruction
+    assert "interrupt" not in instruction.replace("no interruptions", "")
+    assert "That's your Briefcast." in instruction
+    assert "Use ONLY facts found in the provided sources" in instruction
+
+
+def test_one_voice_asks_gemini_for_narrator_turns(monkeypatch):
+    calls = []
+    reply = {**FAKE_REPLY, "turns": [{"speaker": "Narrator", "text": "Hi."}]}
+
+    def create(**kwargs):
+        calls.append(kwargs)
+        return SimpleNamespace(output_text=json.dumps(reply))
+
+    monkeypatch.setattr(
+        script, "get_client", lambda: SimpleNamespace(interactions=SimpleNamespace(create=create))
+    )
+    result = write_script(["a log"], minutes=1, mode="agent_recap", voices=1, project="shop")
+    assert result["turns"][0]["speaker"] == "Narrator"
+    assert calls[0]["system_instruction"] == script.system_instruction("agent_recap", 1)
+    speaker = calls[0]["response_format"]["schema"]["$defs"]["NarratorTurn"]["properties"]
+    assert speaker["speaker"]["enum"] == ["Narrator"]
+    assert "The narrator says the project name" in calls[0]["input"]
+
+
+def test_two_voice_reply_is_refused_for_one_voice(fake_gemini):
+    # FAKE_REPLY has Host A and Host B turns: not a narrator script.
+    with pytest.raises(ValueError):
+        write_script(["a log"], minutes=1, voices=1)
+
+
+def test_rejects_bad_voices():
+    with pytest.raises(ValueError, match="voices"):
+        write_script(["a log"], voices=3)
+
+
+def test_needs_you_is_said_out_loud_even_if_gemini_forgets(monkeypatch):
+    recap = {
+        "needs_you": " One thing needs you: the login test failed. ",
+        "turns": [
+            {"speaker": "Host A", "text": "So that's the run."},
+            {"speaker": "Host B", "text": "That's your Briefcast."},
+        ],
+    }
+    script.ensure_needs_you(recap)
+    assert recap["needs_you"] == "One thing needs you: the login test failed."
+    assert recap["turns"][-1]["text"] == (
+        "One thing needs you: the login test failed. That's your Briefcast."
+    )
+    # Already said: nothing changes.
+    script.ensure_needs_you(recap)
+    assert recap["turns"][-1]["text"].count("needs you") == 1
+
+
+def test_only_recaps_keep_needs_you(fake_gemini, monkeypatch):
+    assert write_script(["notes"], minutes=1, mode="two_host")["needs_you"] == ""
 
 
 @pytest.mark.parametrize("mode", ["two_host", "agent_recap"])

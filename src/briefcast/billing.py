@@ -65,7 +65,8 @@ def account_view(owner: str) -> dict:
     used = db.episode_count(owner)
     free = settings.free_episodes
     account = db.get_account(owner) or {}
-    if free <= 0 or is_exempt(owner):
+    # Self-hosted: it's your own Gemini key, so there's nothing to limit.
+    if free <= 0 or is_exempt(owner) or settings.self_hosted:
         plan = "unlimited"
     elif is_paid(owner):
         plan = "monthly"

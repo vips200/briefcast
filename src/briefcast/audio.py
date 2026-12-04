@@ -3,7 +3,8 @@
 The main entry point is render_audio(script, out_path). Steps:
 
 1. Split the script's turns into chunks small enough for one TTS request.
-2. Send each chunk to Gemini multi-speaker TTS, which returns WAV audio.
+2. Send each chunk to Gemini TTS (two voices, or one for a narrator script),
+   which returns WAV audio.
 3. Join the WAV chunks into one file.
 4. Run ffmpeg to trim silence, normalize loudness, pad the end, and encode to mp3.
 """
@@ -65,13 +66,27 @@ def chunk_turns(turns: list[dict], max_words: int = MAX_WORDS_PER_CHUNK) -> list
 # --- Gemini TTS --------------------------------------------------------------
 
 
-def build_tts_request(turns: list[dict]) -> dict:
-    """Build the input and speech config for one multi-speaker TTS request.
+def is_one_voice(turns: list[dict]) -> bool:
+    """True for a single-narrator script (every turn spoken by "Narrator")."""
+    return bool(turns) and all(t["speaker"] == "Narrator" for t in turns)
 
-    Each turn becomes its own text item tagged with the speaker's name, which
-    must match one of the configured speakers. We set no "style": Google's docs
-    say a short or empty style works best for dialogue.
+
+def build_tts_request(turns: list[dict]) -> dict:
+    """Build the input and speech config for one TTS request.
+
+    Two hosts: each turn becomes its own text item tagged with the speaker's
+    name, which must match one of the configured speakers. We set no "style":
+    Google's docs say a short or empty style works best for dialogue.
+
+    One narrator: the paragraphs are sent as plain text items with a single
+    voice (speech_config is then a list with one entry and no speaker name).
     """
+    if is_one_voice(turns):
+        content = [{"type": "text", "text": turn["text"]} for turn in turns]
+        return {
+            "input": [{"type": "user_input", "content": content}],
+            "generation_config": {"speech_config": [{"voice": settings.narrator_voice}]},
+        }
     content = [
         {
             "type": "text",
@@ -141,7 +156,7 @@ def finalize_mp3(wav_path: Path, mp3_path: Path) -> None:
             # loudnorm works internally at 192 kHz, so we set the output rate.
             # 44.1 kHz is what every podcast player expects.
             "-ar", "44100",
-            "-ac", "1",  # mono: two voices taking turns don't need stereo
+            "-ac", "1",  # mono: voices taking turns don't need stereo
             "-codec:a", "libmp3lame",
             "-q:a", "4",  # variable bitrate, around 165 kbps; plenty for speech
             str(mp3_path),

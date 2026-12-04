@@ -445,6 +445,18 @@ def test_show_notes_escape_markup_and_skip_non_web_links():
     assert '<a href="https://ok.example.com/a">https://ok.example.com/a</a>' in notes
 
 
+def test_show_notes_start_with_what_needs_you():
+    notes = feed.show_notes_html({
+        "summary": "A recap.",
+        "needs_you": "One thing needs you: the <login> test failed.",
+        "project": "shop",
+    })  # fmt: skip
+    assert notes.startswith(
+        "<p><strong>One thing needs you: the &lt;login&gt; test failed.</strong></p>"
+    )
+    assert "needs you" not in feed.show_notes_html({"summary": "Not a recap.", "needs_you": ""})
+
+
 # --- Setup page --------------------------------------------------------------
 
 

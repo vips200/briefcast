@@ -43,10 +43,11 @@ def calls(monkeypatch, tmp_path):
     monkeypatch.setattr(settings, "claude_project_dir", "")
     recorded = {"script": [], "audio": 0}
 
-    def fake_write_script(sources, minutes, mode, focus, project=None):
+    def fake_write_script(sources, minutes, mode, focus, project=None, voices=2):
         recorded["script"].append(
             {"sources": sources, "minutes": minutes, "mode": mode, "focus": focus}
         )
+        recorded["voices"] = voices
         recorded["project"] = project
         return FAKE_SCRIPT
 
@@ -155,7 +156,11 @@ async def test_tools_are_listed_with_descriptions():
             "mp3_path",
             "feed_url",
             "project",
+            "needs_you",
+            "voices",
         }
+        voices = tool.input_schema["properties"]["voices"]
+        assert "one voice" in voices["description"]
     minutes = tools["create_briefing"].input_schema["properties"]["minutes"]
     assert minutes["maximum"] == 15 and minutes["minimum"] == 1
 
@@ -372,6 +377,7 @@ async def test_remote_mode_uses_the_api_and_returns_the_feed_url(remote):
         "minutes": 3,
         "focus": None,
         "project": None,
+        "voices": 2,
     }
     for request in remote["requests"]:
         assert request.url.host == "briefcast.example.run.app"  # never "elsewhere"
@@ -478,3 +484,36 @@ async def test_remote_mode_sends_the_project_to_the_api(remote, monkeypatch, tmp
     result = await call("recap_agent_run", {"log_text": "did things"})
     assert not result.is_error
     assert remote["body"]["project"] == "web-shop"
+
+
+# --- One voice or two --------------------------------------------------------
+
+
+@pytest.mark.anyio
+async def test_voices_default_to_two_and_can_be_one(calls, monkeypatch):
+    result = await call("recap_agent_run", {"log_text": "did things"})
+    assert not result.is_error
+    assert calls["voices"] == 2 and result.structured_content["voices"] == 2
+
+    result = await call("recap_agent_run", {"log_text": "did things", "voices": 1})
+    assert calls["voices"] == 1 and result.structured_content["voices"] == 1
+
+    # The DEFAULT_VOICES setting is used when the request doesn't say.
+    monkeypatch.setattr(settings, "default_voices", 1)
+    await call("create_briefing", {"inputs": ["notes"]})
+    assert calls["voices"] == 1
+
+
+@pytest.mark.anyio
+async def test_bad_voices_are_refused(calls):
+    result = await call("recap_agent_run", {"log_text": "did things", "voices": 3})
+    assert result.is_error
+    assert calls["script"] == []
+
+
+@pytest.mark.anyio
+async def test_result_includes_what_needs_you(calls, monkeypatch):
+    recap = {**FAKE_SCRIPT, "needs_you": "One thing needs you: the login test failed."}
+    monkeypatch.setattr(mcp_server, "write_script", lambda *a, **k: recap)
+    result = await call("recap_agent_run", {"log_text": "did things"})
+    assert result.structured_content["needs_you"] == recap["needs_you"]

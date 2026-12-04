@@ -51,6 +51,7 @@ def job_view(job: dict) -> dict:
         "minutes": request["minutes"],
         "focus": request.get("focus"),
         "project": request.get("project"),
+        "voices": request.get("voices", 2),  # jobs queued before this existed had two
         "title": job["script"]["title"] if job["script"] else None,
         "script": job["script"],
         "duration_seconds": job["duration_seconds"],
@@ -76,6 +77,7 @@ def generate(request: dict, mp3_path: str) -> dict:
             mode=request["mode"],
             focus=request.get("focus"),
             project=request.get("project"),  # absent in jobs queued before projects existed
+            voices=request.get("voices", 2),
         )
         audio = render_audio(script, mp3_path)
     links = [link for s in sources if (link := source_link(s))]

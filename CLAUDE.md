@@ -1,7 +1,8 @@
 # Briefcast
 
-An API that turns text, URLs, or agent logs into a short two-host podcast-style
-audio briefing (mp3) that cites its sources.
+An API that turns text, URLs, or agent logs into a short podcast-style audio
+briefing (mp3) that cites its sources: two hosts talking (default) or one
+narrator (`voices=1`).
 
 **Status:** Stages 1–5 done: script writing (`script.py`), audio (`audio.py`),
 input loading from text/files/URLs plus an agent-log recap mode (`sources.py`),
@@ -14,7 +15,9 @@ podcast feed per API key (`feed.py`). Landing page at `/` with a sample
 episode and an email waitlist. Free early access: self-serve sign-up (`signup.py`), 10 free episodes per
 key. Billing (`billing.py`, Stripe, built in test mode, not deployed yet) is
 off (`BILLING_ENABLED`). The public MCP client is `packages/briefcast-mcp`
-(not on PyPI yet).
+(not on PyPI yet). Self-hosted mode (`SELF_HOSTED=true`, see below) runs the
+same server for one person with their own Gemini key. Going public under
+AGPL-3.0 is planned but not done (no LICENSE file yet).
 
 ## How it will work (planned pipeline)
 
@@ -93,12 +96,14 @@ Every Gemini call goes through these helpers. **Don't call the SDK without them.
 
 ## Script format (Stage 1)
 
-`write_script(sources, minutes=5, mode="two_host", focus=None)` returns:
+`write_script(sources, minutes=5, mode="two_host", focus=None, project=None,
+voices=2)` returns:
 
 ```json
 {"title": "...",
  "summary": "2-3 sentences on what the episode covers",
  "key_points": ["3-5 one-sentence takeaways, for show notes"],
+ "needs_you": "One thing needs you: the login test failed.",
  "turns": [{"speaker": "Host A", "text": "..."}],
  "citations": [{"claim": "...", "source_index": 1}]}
 ```
@@ -108,12 +113,25 @@ Every Gemini call goes through these helpers. **Don't call the SDK without them.
 - Host A is curious and energetic; Host B is skeptical and detail-oriented. They
   disagree and interrupt each other (an interrupted turn ends with `--`).
 - Target length is 150 spoken words per minute.
-- Every episode ends with a sign-off in the last two turns: one host gives a
-  one-sentence takeaway, the other a brief goodbye ("That's your Briefcast.").
-  Under 25 words together, no new facts. The rule is in `SHARED_RULES`.
+- Every episode ends with a sign-off: a one-sentence takeaway, then a brief
+  goodbye ("That's your Briefcast."), no new facts. Two voices: the last two
+  turns, under 25 words. In `agent_recap` the takeaway is the "what needs
+  you" line (below) and the limit is 40 words.
 - Modes (`script.MODES`): `two_host` (general briefing) and `agent_recap`.
-  Each mode has its own intro (who the hosts are, what to cover), and both
-  share `SHARED_RULES` (conversation style, accuracy, citations, write for the ear).
+  `script.system_instruction(mode, voices)` builds the prompt from parts: an
+  intro per mode and voice count, `TWO_VOICE_STYLE` or `ONE_VOICE_STYLE`,
+  `ACCURACY_RULES` (accuracy, citations, write for the ear), and the ending.
+  `SYSTEM_INSTRUCTIONS[mode]` is the two-voice one.
+- **Voices** (`script.VOICES`): 2 (default) = Host A and Host B; 1 = one
+  narrator who plainly explains it, no back-and-forth. One-voice scripts use
+  `NarratorScript` (every turn's speaker is `"Narrator"`, sent to Gemini as an
+  `enum`). `DEFAULT_VOICES` (1 or 2) is used when a request doesn't say.
+- **What needs you** (`agent_recap` only, rule `NEEDS_YOU`): the episode ends
+  on one sentence you can act on from a phone: "One thing needs you: ..."
+  (up to three things), or "Nothing needs you right now." Gemini copies it to
+  `needs_you`; `ensure_needs_you` puts it in the last turn if the ending never
+  says "needs you". It's `""` for `two_host`. It's shown first in show notes,
+  returned by both MCP servers, and printed by the CLI.
 - `agent_recap` treats sources as an AI agent's run log. Host A walks through
   what the agent did and Host B is the skeptical reviewer. The episode covers the
   goal, the steps, what worked, what failed, and ends on what needs a human's
@@ -125,9 +143,10 @@ Every Gemini call goes through these helpers. **Don't call the SDK without them.
 while editing code; it's off by default because a reload marks running jobs failed).
 
 - `POST /v1/briefings` with `{inputs, mode, minutes (1-15), focus?, webhook_url?,
-  project?}` stores a queued job and returns **202** `{id, status: "queued"}` at
+  project?, voices? (1|2)}` stores a queued job and returns **202** `{id, status: "queued"}` at
   once. `project` (max 200 chars, tidied and cut to 60 by `script.clean_project`)
-  is passed to `write_script`; GET returns it too.
+  is passed to `write_script`; GET returns it too. A missing `voices` is
+  stored as `DEFAULT_VOICES` (2 unless changed), and GET returns it.
 - `GET /v1/briefings/{id}` returns status (`queued`/`running`/`done`/`failed`),
   title, script, `duration_seconds`, `error`, and `audio_url` when done.
 - `GET /files/{id}.mp3` serves the audio. `GET /health` returns `{"ok": true}`.
@@ -253,12 +272,33 @@ while editing code; it's off by default because a reload marks running jobs fail
 A separate small package (httpx + mcp only, its own `pyproject.toml` and
 tests) so the server code stays private. Install line:
 `claude mcp add briefcast --scope user --env BRIEFCAST_API_KEY=... -- uvx
-briefcast-mcp`. Never suggest `--scope project`: that commits the key.
+briefcast-mcp`. Optional `BRIEFCAST_VOICES=1|2` sets its default; `voices`
+is sent only when the tool argument or that setting gives one. Never suggest `--scope project`: that commits the key.
 It posts to `BRIEFCAST_API_URL` (default https://briefcast.dev), polls for up
 to 15 minutes, then returns `status: "still_working"` so agents don't retry
 and spend a second episode. It saves no files. Project names work as in
 `mcp_server.py`. Run its tests with
 `uv run --directory packages/briefcast-mcp pytest`.
+
+## Self-hosted mode (`SELF_HOSTED=true`)
+
+For someone running Briefcast for themselves with their own `GEMINI_API_KEY`
+and keys in `BRIEFCAST_API_KEYS`. False (the default) is briefcast.dev,
+unchanged.
+
+- Routes with `dependencies=[HostedOnly]` answer 404: `/privacy`, `/terms`,
+  the sample mp3 and demo video, `/waitlist`, `/signup`, `/v1/billing/*`,
+  `/stripe/webhook`, `/billing/*`. `/` is a short plain page
+  (`SELF_HOSTED_PAGE`), not the briefcast.dev landing page.
+- `billing.account_view` treats every key as `unlimited`, so
+  `FREE_EPISODES`, `FREE_MAX_MINUTES` and `DAILY_EPISODE_LIMIT` don't apply.
+  `RATE_LIMIT_PER_HOUR` still does (it protects your quota; 0 = off).
+- Startup logs `Mode: self-hosted` and warns (names only) if
+  `GEMINI_API_KEY` or `BRIEFCAST_API_KEYS` is empty, or `CONTACT_EMAIL` is
+  still `config.DEFAULT_CONTACT_EMAIL`.
+- `briefcast serve --host 0.0.0.0 --port N` makes it reachable from a phone.
+- Episodes saved locally: the CLI, or the MCP server without `REMOTE_API_URL`.
+- Tests: `tests/test_self_hosted.py`.
 
 ## Privacy, terms and retention
 
@@ -332,10 +372,11 @@ the official `mcp` SDK. In mcp 2.x, FastMCP is called `MCPServer`
 (`mcp.server.mcpserver`). Setup for Claude Code / desktop / Cursor is in README.md.
 
 - Tools: `create_briefing(inputs, mode="agent_recap", minutes=3, focus=None,
-  project=None)` and `recap_agent_run(log_text, focus=None, project=None)`
-  (agent_recap, 3 minutes). Both return
-  `{title, summary, duration_seconds, mp3_path, project}` (absolute path in
-  `output/`, with the script JSON next to it).
+  project=None, voices=None)` and `recap_agent_run(log_text, focus=None,
+  project=None, voices=None)` (agent_recap, 3 minutes). `voices` 1 or 2; the
+  description tells agents to pick 1 when the user asks for "one voice".
+  Both return `{title, summary, needs_you, voices, duration_seconds,
+  mp3_path, project}` (absolute path in `output/`, with the script JSON next to it).
 - **Project names**: Claude Code sets `CLAUDE_PROJECT_DIR` (and `CLAUDECODE=1`)
   for the MCP servers it starts, even with `uv run --directory`; we read it as
   `settings.claude_project_dir`. `detect_project`: the tool's `project`
@@ -404,7 +445,11 @@ the official `mcp` SDK. In mcp 2.x, FastMCP is called `MCPServer`
 `render_audio(script, out_path, on_chunk=None)` returns `{"path": str, "duration_seconds": float}`.
 
 - Voices: Host A = `Puck` (upbeat), Host B = `Kore` (firm). Change them with
-  `HOST_A_VOICE` / `HOST_B_VOICE` in `.env`.
+  `HOST_A_VOICE` / `HOST_B_VOICE` in `.env`. A narrator script (all turns
+  `"Narrator"`, see `audio.is_one_voice`) is read by `NARRATOR_VOICE`
+  (`Charon`, "informative"): plain text items with no speaker tags and
+  `speech_config: [{"voice": ...}]`, the SDK's single-voice form. Not yet
+  checked against the live API (the local key was rejected on 2026-12-04).
 - Turns are grouped into chunks of at most 450 words (`MAX_WORDS_PER_CHUNK`),
   split only between turns. Google doesn't publish a TTS length limit, so this
   is a conservative guess. Each chunk is one TTS request, and the WAVs are joined
@@ -495,12 +540,14 @@ cp .env.example .env     # then put your GEMINI_API_KEY in .env
 
 ```bash
 uv run briefcast serve                                # API server at http://127.0.0.1:8000
+uv run briefcast serve --host 0.0.0.0 --port 8000     # reachable from other devices (self-hosting)
 uv run briefcast mcp                                  # MCP server over stdio (for agents)
 uv run briefcast script samples/heat_pumps.txt --minutes 3   # print a script
 uv run briefcast script FILE --focus "costs" --json  # optional angle, raw JSON output
 uv run briefcast audio samples/heat_pumps.txt --minutes 3    # script + mp3 into output/
 uv run briefcast audio https://example.com/a notes.md "some text" --minutes 3  # mix inputs
 uv run briefcast audio samples/agent_run.log --mode agent_recap --minutes 3
+uv run briefcast audio samples/agent_run.log --mode agent_recap --voices 1   # one narrator
 uv run pytest            # run tests
 uv run ruff check .      # lint
 uv run ruff format .     # auto-format

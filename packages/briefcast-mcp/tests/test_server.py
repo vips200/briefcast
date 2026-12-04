@@ -44,6 +44,7 @@ def api(monkeypatch):
     monkeypatch.setenv("BRIEFCAST_API_KEY", KEY)
     monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
     monkeypatch.delenv("BRIEFCAST_API_URL", raising=False)
+    monkeypatch.delenv("BRIEFCAST_VOICES", raising=False)
     return fake
 
 
@@ -109,3 +110,37 @@ def test_project_comes_from_the_argument_then_the_folder(tmp_path, monkeypatch):
     assert server.detect_project(None) == tmp_path.name
     monkeypatch.delenv("CLAUDE_PROJECT_DIR")
     assert server.detect_project(None) is None
+
+
+@pytest.mark.anyio
+async def test_voices_are_left_out_unless_asked_for(api):
+    await call("recap_agent_run", {"log_text": "did things"})
+    assert "voices" not in json.loads(api["requests"][0].content)  # same request as before
+
+
+@pytest.mark.anyio
+async def test_one_voice_from_the_request_or_the_setting(api, monkeypatch):
+    api["polls"] = [DONE, DONE]
+    await call("recap_agent_run", {"log_text": "did things", "voices": 1})
+    assert json.loads(api["requests"][0].content)["voices"] == 1
+
+    monkeypatch.setenv("BRIEFCAST_VOICES", "1")
+    api["requests"].clear()
+    await call("create_briefing", {"inputs": ["notes"]})
+    assert json.loads(api["requests"][0].content)["voices"] == 1
+
+
+@pytest.mark.anyio
+async def test_a_bad_voices_setting_explains_itself(api, monkeypatch):
+    monkeypatch.setenv("BRIEFCAST_VOICES", "3")
+    result = await call("recap_agent_run", {"log_text": "did things"})
+    assert result.is_error and "BRIEFCAST_VOICES" in text_of(result)
+    assert api["requests"] == []
+
+
+@pytest.mark.anyio
+async def test_what_needs_you_is_returned(api):
+    line = "One thing needs you: the login test failed."
+    api["polls"] = [{**DONE, "script": {**DONE["script"], "needs_you": line}}]
+    result = await call("recap_agent_run", {"log_text": "did things"})
+    assert result.structured_content["needs_you"] == line
