@@ -23,3 +23,7 @@ Your text goes to Briefcast, which uses Google's Gemini to write and voice the
 episode. See the [Privacy Policy](https://briefcast.dev/privacy) and
 [Terms of Service](https://briefcast.dev/terms). Keep your key private, and don't use `--scope project`: that writes
 the key into a file that may get committed.
+
+## License
+
+This client is licensed under the MIT License. See [LICENSE](LICENSE).

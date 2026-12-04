@@ -173,3 +173,8 @@ If the app can't find `uv`, use its full path (from `which uv`), e.g.
 
 `--directory` matters: it makes the server run from this folder, so it finds
 your `.env` and writes mp3s to this folder's `output/`.
+
+## License
+
+Briefcast is licensed under the GNU Affero General Public License v3.0 only
+(AGPL-3.0-only). See [LICENSE](LICENSE).
