@@ -22,8 +22,10 @@ WORKDIR /app
 COPY pyproject.toml uv.lock .python-version ./
 RUN uv sync --frozen --no-dev --no-install-project
 
-# Then our own code.
+# Then our own code. LICENSE too: pyproject.toml lists it in license-files,
+# and the install fails if it's missing.
 COPY src ./src
+COPY LICENSE ./
 RUN uv sync --frozen --no-dev
 
 # --- Stage 2: the image that actually runs ------------------------------------
