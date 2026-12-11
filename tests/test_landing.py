@@ -47,6 +47,22 @@ def test_landing_page_talks_about_free_early_access():
     assert "$7" not in page and "5 free" not in page
 
 
+def test_landing_page_points_to_the_open_source_code():
+    page = " ".join(client.get("/").text.split())
+    assert "Prefer to run it yourself? Briefcast is open source." in page
+    assert '<a href="https://github.com/vips200/briefcast">View the code on GitHub</a>' in page
+    # Under "How it works", before the questions.
+    assert page.index("How it works") < page.index("open source") < page.index("Questions")
+
+
+def test_cost_answer_mentions_self_hosting_and_no_prices():
+    page = " ".join(client.get("/").text.split())
+    assert (
+        "Self-hosting is free, using your own Gemini API key. The hosted version at "
+        "briefcast.dev is in early access." in page
+    )
+
+
 def test_landing_page_links_the_legal_pages():
     page = " ".join(client.get("/").text.split())
     footer = page[page.index("<footer>") :]
