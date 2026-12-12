@@ -41,10 +41,10 @@ def test_landing_page():
     assert "default-src 'none'" in csp and "form-action 'self'" in csp
 
 
-def test_landing_page_talks_about_free_early_access():
+def test_landing_page_talks_about_free_trial_and_pricing():
     page = " ".join(client.get("/").text.split())
-    assert "Free early access" in page and "10 free episodes" in page
-    assert "$7" not in page and "5 free" not in page
+    assert "Start with 10 free episodes" in page and "$7/month" in page
+    assert "5 free" not in page
 
 
 def test_landing_page_points_to_the_open_source_code():
@@ -55,11 +55,11 @@ def test_landing_page_points_to_the_open_source_code():
     assert page.index("How it works") < page.index("open source") < page.index("Questions")
 
 
-def test_cost_answer_mentions_self_hosting_and_no_prices():
+def test_cost_answer_mentions_self_hosting_and_pricing():
     page = " ".join(client.get("/").text.split())
     assert (
         "Self-hosting is free, using your own Gemini API key. The hosted version at "
-        "briefcast.dev is in early access." in page
+        "briefcast.dev includes 10 free episodes, then $7/month." in page
     )
 
 
@@ -78,7 +78,7 @@ def test_legal_pages(path, title):
     response = client.get(path)
     assert response.status_code == 200
     assert f"<h1>{title}</h1>" in response.text
-    assert "Early access - last updated October 31, 2026" in response.text
+    assert "Last updated December 12, 2026" in response.text
     assert "hello@briefcast.dev" in response.text
     assert "default-src 'none'" in response.headers["content-security-policy"]
     assert client.head(path).status_code == 200
@@ -109,6 +109,22 @@ def test_terms_match_the_free_limits():
     page = " ".join(client.get("/terms").text.split())
     assert f"{type(settings)(_env_file=None).free_episodes} free episodes" in page
     assert "up to 5 minutes each" in page and "18 or older" in page
+
+
+def test_terms_match_live_billing():
+    page = " ".join(client.get("/terms").text.split())
+    assert "Briefcast Monthly for $7/month" in page and "Stripe" in page
+    assert "cancel anytime" in page and "/v1/billing/portal" in page
+    assert "up to 15 minutes" in page
+    assert "Paid plans are coming" not in page and "early access" not in page.lower()
+
+
+def test_privacy_names_stripe_and_what_we_keep():
+    page = " ".join(client.get("/privacy").text.split())
+    assert "Stripe" in page and "never see or store your card number" in page
+    assert "Stripe customer ID, subscription ID and subscription status" in page
+    assert "we cancel it before deleting your data" in page
+    assert "paid plans open" not in page and "early access" not in page.lower()
 
 
 def test_landing_page_never_links_a_feed():

@@ -30,7 +30,7 @@
 <main>
   <a href="/">Briefcast</a>
   <h1>Privacy Policy</h1>
-  <p class="updated">Early access - last updated October 31, 2026</p>
+  <p class="updated">Last updated December 12, 2026</p>
 
   <p>Briefcast turns text, web pages and AI agent logs into short podcast episodes. This page
     explains what we keep, where it goes, and how to remove it. Briefcast is run by Terry Rossi,
@@ -43,13 +43,14 @@
     <li>The text you send goes to Google's Gemini to make your episode.</li>
     <li>We delete that text automatically after 30 days. Your episodes stay.</li>
     <li>Your feed is a private link, so treat it like a password.</li>
+    <li>Payments go through Stripe. We never see or store your card number.</li>
     <li>Email us any time to delete your data or your key.</li>
   </ul>
 
   <h2>What we collect</h2>
   <ul>
     <li><strong>Your email address</strong>, when you sign up or ask for updates (the waitlist).
-      It's how we manage your key and tell you about Briefcast, including paid plans.</li>
+      It's how we manage your key and tell you about Briefcast.</li>
     <li><strong>A hash of your API key.</strong> We never store the key itself, which is why we
       can't show it to you again. We keep a hash of your private feed link in the same way.</li>
     <li><strong>What you send to make an episode</strong>: session text, agent logs, other text,
@@ -61,6 +62,9 @@
       based on what you sent, so they can repeat details from it.</li>
     <li><strong>Job records</strong>: when each episode was made, its status, and any error
       message. We use these to count your free episodes.</li>
+    <li><strong>Subscription records</strong>, if you subscribe to Briefcast Monthly: your
+      Stripe customer ID, subscription ID and subscription status, so we know your plan. Your
+      card and billing details stay with Stripe.</li>
     <li><strong>Feed settings</strong>: your feed's title and how many times you've replaced its
       link.</li>
     <li><strong>Technical logs.</strong> Google Cloud records requests to our service, including
@@ -80,6 +84,10 @@
       paid prompts or responses to improve its products. It does log them for a limited time
       to detect misuse, and they may be briefly stored or cached in any country where Google
       has facilities.</li>
+    <li><strong>Stripe</strong> handles payments for Briefcast Monthly. You pay on Stripe's
+      own checkout page, so Stripe receives your card details and the email you enter there,
+      under <a href="https://stripe.com/privacy">Stripe's privacy policy</a>. We send Stripe only
+      a hash of your API key to link the payment to your account, never the key itself.</li>
     <li><strong>Websites you point us to.</strong> When you send a web address, we fetch that
       page, so the site sees a request from Briefcast.</li>
     <li><strong>Your webhook address</strong>, if you set one, receives your episode's details.</li>
@@ -96,8 +104,9 @@
       hold a copy for a short time after that.</li>
     <li><strong>Episodes</strong> (audio, script, title and show notes): kept so your feed keeps
       working, until you ask us to delete them.</li>
-    <li><strong>Your email, key hash and job records</strong>: kept until you ask us to delete
-      them.</li>
+    <li><strong>Your email, key hash, job records and subscription records</strong>: kept
+      until you ask us to delete them. Stripe keeps its own payment records as the law
+      requires.</li>
     <li><strong>Google Cloud request logs</strong>: kept for a limited time under Google Cloud's
       settings, then deleted by Google.</li>
   </ul>
@@ -113,7 +122,8 @@
     everything. We can also send you a copy of what we hold. If you've lost your key, we can
     turn it off so you can sign up again. Deleting removes your key, email, job records,
     episodes, audio files and feed from Briefcast for good, and your feed stops working. Our
-    database backups and Google's logs may hold a copy for a short time after that.</p>
+    database backups and Google's logs may hold a copy for a short time after that. If you
+    have a subscription, we cancel it before deleting your data.</p>
 
   <h2>Emails from us</h2>
   <p>We only email you about Briefcast. Every email will include an unsubscribe line, or you can
@@ -130,8 +140,8 @@
     their data.</p>
 
   <h2>Changes</h2>
-  <p>Briefcast is in early access, so this page will change, for example when paid plans open.
-    We'll update the date at the top, and we'll email you about big changes.</p>
+  <p>This page will change as Briefcast grows. We'll update the date at the top, and we'll
+    email you about big changes.</p>
 </main>
 <footer><a href="/privacy">Privacy Policy</a> · <a href="/terms">Terms of Service</a></footer>
 </body>

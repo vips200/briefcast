@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Terms of Service - Briefcast</title>
-<meta name="description" content="The rules for using Briefcast during free early access.">
+<meta name="description" content="The rules for using Briefcast, including Briefcast Monthly.">
 <link rel="icon" href="/static/cover.png">
 <style>
   /* Same palette as the landing page. */
@@ -30,7 +30,7 @@
 <main>
   <a href="/">Briefcast</a>
   <h1>Terms of Service</h1>
-  <p class="updated">Early access - last updated October 31, 2026</p>
+  <p class="updated">Last updated December 12, 2026</p>
 
   <p>These terms cover your use of Briefcast, including this website, the API and the MCP
     connector. Briefcast is run by Terry Rossi, a sole proprietor, and "we" means Terry Rossi.
@@ -47,15 +47,24 @@
     can't show it again, and you're responsible for what's done with it. One key per person,
     please.</p>
 
-  <h2>Free early access</h2>
+  <h2>Free episodes and Briefcast Monthly</h2>
   <ul>
     <li>Each key gets 10 free episodes, up to 5 minutes each. No card is needed.</li>
-    <li>There are limits per hour and a daily limit shared by everyone, so an episode may have
-      to wait for a while or the next day.</li>
-    <li>Early access is a test period. We may change limits or features, pause the service, or
-      end it, and it may have bugs or downtime.</li>
-    <li>Paid plans are coming. We'll email you first, and you'll never be charged unless you
-      choose to subscribe.</li>
+    <li>After that, you can subscribe to Briefcast Monthly for $7/month (US dollars). Stripe
+      handles the payment and charges you each month until you cancel. You're never charged
+      unless you choose to subscribe.</li>
+    <li>With Briefcast Monthly, episodes can be up to 15 minutes, and there's no monthly cap on
+      how many you make.</li>
+    <li>Every key has a limit per hour, and free episodes also share a daily limit, so an
+      episode may have to wait for a while or the next day.</li>
+    <li>You can cancel anytime in Stripe's billing portal (<code>POST /v1/billing/portal</code>
+      with your API key gives you the link), or by writing to
+      <a href="mailto:hello@briefcast.dev">hello@briefcast.dev</a>. Cancelling stops future
+      charges. Your feed and episodes stay yours either way.</li>
+    <li>If a payment fails, Stripe tries again for a while, and you can keep making episodes
+      while it does.</li>
+    <li>Briefcast is still new. We may change limits or features, pause the service, or end it,
+      and it may have bugs or downtime.</li>
   </ul>
 
   <h2>Your content</h2>
@@ -84,7 +93,7 @@
     <a href="mailto:hello@briefcast.dev">hello@briefcast.dev</a>.</p>
 
   <h2>No guarantees</h2>
-  <p>Briefcast is free early-access software, provided "as is" without warranties. We don't
+  <p>Briefcast is provided "as is" without warranties. We don't
     promise it will always work, or that your episodes or data will always be available, so
     keep your own copy of anything you need. As far as the law allows, Briefcast isn't liable
     for indirect losses or for losses that come from using the service or relying on an
